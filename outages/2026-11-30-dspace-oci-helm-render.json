@@ -1,0 +1,11 @@
+{
+  "id": "2026-11-30-dspace-oci-helm-render",
+  "date": "2026-11-30",
+  "component": "DSPACE chart render preflight",
+  "rootCause": "Helm 4 registry pull status was written to the same output as the rendered YAML, creating an inventory document without a Kubernetes kind.",
+  "resolution": "Verify the digest-qualified OCI manifest and chart content layer using ORAS and validate a local chart render. Keep the same resource checks and digest-qualified deployment coordinate.",
+  "references": [
+    "docs/apps/dspace-immutable-staging.md",
+    "https://github.com/helm/helm/blob/v4.2.3/pkg/registry/client.go"
+  ]
+}

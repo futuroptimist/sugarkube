@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -22,6 +23,23 @@ from scripts import dspace_release_manifest as release_manifest
 from scripts.app_verify import base_url_from_host, tokenplace_meta_failure
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+CHART_BLOB = b"offline chart archive stub"
+CHART_BLOB_DIGEST = "sha256:" + hashlib.sha256(CHART_BLOB).hexdigest()
+CHART_MANIFEST = json.dumps(
+    {
+        "schemaVersion": 2,
+        "config": {"digest": "sha256:" + "5" * 64},
+        "layers": [
+            {
+                "mediaType": app_chart.HELM_CHART_LAYER,
+                "digest": CHART_BLOB_DIGEST,
+                "size": len(CHART_BLOB),
+            }
+        ],
+    }
+)
+CHART_DIGEST = "sha256:" + hashlib.sha256(CHART_MANIFEST.encode()).hexdigest()
 
 
 def _release_deployment(app: str, body: str = "") -> str:
@@ -224,9 +242,9 @@ if [[ "$*" == *"get values"* ]]; then
   exit 0
 fi
 if [[ "$*" == show\ chart* ]]; then
-  if [[ "$*" == *"charts/dspace"* ]]; then
+  if [[ "$*" == *"charts/dspace"* || "$*" == *"/chart.tgz" ]]; then
     version="${{*: -1}}"
-    if [[ "$version" == oci://*@sha256:* ]]; then
+    if [[ "$version" == oci://*@sha256:* || "$version" == */chart.tgz ]]; then
       version="${{SUGARKUBE_STUB_CHART_VERSION:-3.1.2}}"
       if [ -z "${{SUGARKUBE_STUB_CHART_VERSION:-}}" ] && [ "${{SUGARKUBE_STUB_NODE_ENV:-staging}}" = prod ]; then version=3.0.3; fi
     fi
@@ -237,6 +255,12 @@ if [[ "$*" == show\ chart* ]]; then
   exit 0
 fi
 if [[ "$*" == template* ]]; then
+  if [[ "$*" == *"charts/dspace@sha256:"* ]] && [ "${{SUGARKUBE_STUB_HELM4_NOISE:-}}" = "1" ]; then
+    printf 'Pulled: synthetic-oci-reference\nDigest: sha256:synthetic\n---\n'
+  fi
+  if [ "${{SUGARKUBE_STUB_KINDLESS_RENDER:-}}" = "1" ]; then
+    printf 'unexpected: document-without-kind\n---\n'
+  fi
   if [ "${{SUGARKUBE_STUB_HELM_TEMPLATE_FAIL:-}}" = "1" ]; then
     echo 'Error: synthetic helm template failure' >&2
     exit 1
@@ -630,7 +654,7 @@ import sys
 from pathlib import Path
 
 image = "sha256:" + os.environ.get("SUGARKUBE_STUB_RESOLVED_IMAGE", "1" * 64)
-chart = "sha256:" + os.environ.get("SUGARKUBE_STUB_RESOLVED_CHART", "2" * 64)
+chart = "sha256:" + os.environ.get("SUGARKUBE_STUB_RESOLVED_CHART", {CHART_DIGEST[7:]!r})
 platform = "sha256:" + "3" * 64
 image_config = "sha256:" + "4" * 64
 chart_config = "sha256:" + "5" * 64
@@ -691,8 +715,20 @@ elif args[:2] == ["manifest", "fetch"] and ref.endswith("@" + attestation):
 elif args[:2] == ["manifest", "fetch"] and ref.endswith("@" + platform):
     value = {{"config": {{"digest": image_config}}}}
 elif args[:2] == ["manifest", "fetch"] and ref.endswith("@" + chart):
-    value = {{"config": {{"digest": chart_config}}}}
+    if "--output" in args:
+        data = {CHART_MANIFEST!r}
+        if os.environ.get("SUGARKUBE_STUB_TAMPER_CHART") == "manifest":
+            data += " "
+        Path(args[args.index("--output") + 1]).write_text(data)
+        raise SystemExit(0)
+    value = json.loads({CHART_MANIFEST!r})
 elif args[:2] == ["blob", "fetch"]:
+    if ref.endswith("@" + {CHART_BLOB_DIGEST!r}):
+        data = {CHART_BLOB!r}
+        if os.environ.get("SUGARKUBE_STUB_TAMPER_CHART") == "layer":
+            data = b"X" + data[1:]
+        Path(args[args.index("--output") + 1]).write_bytes(data)
+        raise SystemExit(0)
     value = {{
         "os": "linux", "architecture": "amd64",
         "config": {{"Labels": {{"org.opencontainers.image.revision": sha}}}},
@@ -3098,7 +3134,7 @@ def _write_dspace_candidate(
         "imageTag": "main-abcdef0",
         "imageDigest": image_digest or "sha256:" + "1" * 64,
         "chartVersion": "3.1.2" if environment == "staging" else "3.0.3",
-        "chartDigest": "sha256:" + "2" * 64,
+        "chartDigest": CHART_DIGEST,
         "semanticTag": "v3.2.0",
         "recordType": "candidate",
         "environment": environment,
@@ -3598,6 +3634,7 @@ def test_dspace_release_verify_normalizes_public_arguments(
 def test_dspace_guarded_deploy_orders_preflight_mutation_and_finalization(
     tmp_path: Path, generic_app_stub_env: dict[str, str], attestations: bool
 ) -> None:
+    generic_app_stub_env["SUGARKUBE_STUB_HELM4_NOISE"] = "1"
     if attestations:
         generic_app_stub_env["SUGARKUBE_STUB_ATTESTATION"] = "valid"
     manifest = tmp_path / "candidate.json"
@@ -3623,7 +3660,7 @@ def test_dspace_guarded_deploy_orders_preflight_mutation_and_finalization(
     assert final["helmRevision"] == 7
     assert "reservation" not in json.dumps(final).lower()
     assert not Path(str(evidence.resolve()) + ".reservation").exists()
-    coordinate = "oci://ghcr.io/democratizedspace/charts/dspace@sha256:" + "2" * 64
+    coordinate = f"oci://ghcr.io/democratizedspace/charts/dspace@{CHART_DIGEST}"
     installed = next(
         item for item in final["verificationResults"] if item["check"] == "installedChart"
     )
@@ -3631,8 +3668,9 @@ def test_dspace_guarded_deploy_orders_preflight_mutation_and_finalization(
     helm_log = Path(generic_app_stub_env["HELM_LOG"]).read_text(encoding="utf-8")
     render_line = next(line for line in helm_log.splitlines() if line.startswith("template "))
     mutation_line = next(line for line in helm_log.splitlines() if line.startswith("upgrade "))
+    assert "/chart.tgz " in render_line
+    assert coordinate not in render_line
     for expected in (
-        coordinate,
         "--namespace dspace",
         "-f docs/examples/dspace.values.dev.yaml",
         "-f docs/examples/dspace.values.staging.yaml",
@@ -3653,6 +3691,39 @@ def test_dspace_guarded_deploy_orders_preflight_mutation_and_finalization(
     collection = next(i for i, line in enumerate(commands) if " status dspace" in line)
     pods = next(i for i, line in enumerate(commands) if " -n dspace get pods" in line)
     assert preflight < mutation < collection < pods
+
+
+@pytest.mark.usefixtures("ensure_just_available")
+@pytest.mark.parametrize(
+    ("override", "diagnostic"),
+    [
+        ({"SUGARKUBE_STUB_TAMPER_CHART": "manifest"}, "manifest digest mismatch"),
+        ({"SUGARKUBE_STUB_TAMPER_CHART": "layer"}, "archive digest mismatch"),
+        ({"SUGARKUBE_STUB_KINDLESS_RENDER": "1"}, "unexpected resource kind None"),
+    ],
+)
+def test_dspace_oci_chart_render_failures_stop_before_mutation(
+    tmp_path: Path,
+    generic_app_stub_env: dict[str, str],
+    override: dict[str, str],
+    diagnostic: str,
+) -> None:
+    generic_app_stub_env.update(override)
+    generic_app_stub_env["SUGARKUBE_STUB_HELM4_NOISE"] = "1"
+    manifest = tmp_path / "candidate.json"
+    evidence = tmp_path / "evidence.json"
+    _write_dspace_candidate(manifest, "staging")
+    result = _run_just(
+        ["app-deploy", "dspace", "staging", "main-abcdef0", "", str(manifest), str(evidence)],
+        generic_app_stub_env,
+    )
+    assert result.returncode != 0
+    assert diagnostic in result.stderr
+    commands = (tmp_path / "commands.log").read_text(encoding="utf-8")
+    assert "helm upgrade " not in commands
+    assert not evidence.exists()
+    if "SUGARKUBE_STUB_TAMPER_CHART" in override:
+        assert "helm template " not in commands
 
 
 @pytest.mark.usefixtures("ensure_just_available")
@@ -4125,7 +4196,7 @@ def test_dspace_guarded_redeploy_installs_approved_chart_digest(
     )
 
     assert result.returncode == 0, result.stderr + result.stdout
-    coordinate = "oci://ghcr.io/democratizedspace/charts/dspace@sha256:" + "2" * 64
+    coordinate = f"oci://ghcr.io/democratizedspace/charts/dspace@{CHART_DIGEST}"
     mutation_line = next(
         line
         for line in Path(generic_app_stub_env["HELM_LOG"]).read_text(encoding="utf-8").splitlines()

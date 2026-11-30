@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,6 +25,11 @@ REQUIRED_ENVS = {
         "TOKENPLACE_DEPLOY_ENV",
     ]
 }
+OCI_CHART_DIGEST = re.compile(r"oci://([a-z0-9][a-z0-9./:_-]*[a-z0-9])@(sha256:[0-9a-f]{64})")
+OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+HELM_CHART_LAYER = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
+MAX_OCI_MANIFEST_BYTES = 1024 * 1024
+MAX_CHART_ARCHIVE_BYTES = 32 * 1024 * 1024
 SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([^+]+))?(?:\+.*)?$")
 
 
@@ -52,7 +58,7 @@ def run(args: list[str]) -> subprocess.CompletedProcess[str]:
 
 def helm_show(chart: str, version: str) -> subprocess.CompletedProcess[str]:
     command = ["helm", "show", "chart", chart]
-    if "@sha256:" not in chart:
+    if version and "@sha256:" not in chart:
         command += ["--version", version]
     return run(command)
 
@@ -74,7 +80,7 @@ class ReleaseInputs:
 
     def helm_template_command(self) -> list[str]:
         command = ["helm", "template", self.release, self.chart, "--namespace", self.namespace]
-        if "@sha256:" not in self.chart:
+        if not self.chart_origin and "@sha256:" not in self.chart:
             command += ["--version", self.version]
         for value_file in self.values:
             command += ["-f", value_file]
@@ -935,6 +941,82 @@ def cmd_bump(args: argparse.Namespace) -> int:
     return 0
 
 
+def verified_oci_chart(chart: str, directory: Path) -> tuple[Path, str]:
+    """Fetch the exact manifest and chart layer; never render remote CLI output."""
+    match = OCI_CHART_DIGEST.fullmatch(chart)
+    if not match:
+        raise ValueError("expected canonical digest-qualified OCI chart")
+    repository, manifest_digest = match.groups()
+    oras = os.environ.get("SUGARKUBE_ORAS_COMMAND", "oras")
+
+    def fetch(kind: str, digest: str, path: Path) -> None:
+        result = subprocess.run(
+            [oras, kind, "fetch", "--output", str(path), f"{repository}@{digest}"],
+            capture_output=True,
+            check=False,
+            timeout=120,
+        )
+        if result.returncode:
+            # Registry errors can contain signed URLs and authentication details.
+            # Match common failures but never interpolate the process output.
+            diagnostic = result.stderr[:8192].lower()
+            if re.search(
+                rb"unauthorized|forbidden|authentication required|denied|\b40[13]\b", diagnostic
+            ):
+                reason = "registry access denied; check ORAS login and package access"
+            elif re.search(rb"manifest unknown|blob unknown|not found|\b404\b", diagnostic):
+                reason = "registry object not found; check the pinned chart or layer"
+            elif re.search(
+                rb"timeout|timed out|no such host|connection refused|"
+                rb"network is unreachable|tls handshake",
+                diagnostic,
+            ):
+                reason = "registry connection failed; check connectivity"
+            else:
+                reason = "registry request failed"
+            raise ValueError(f"ORAS {kind} fetch failed (exit {result.returncode}): {reason}")
+
+    manifest_path = directory / "manifest.json"
+    fetch("manifest", manifest_digest, manifest_path)
+    if manifest_path.stat().st_size > MAX_OCI_MANIFEST_BYTES:
+        raise ValueError("OCI chart manifest is too large")
+    raw = manifest_path.read_bytes()
+    if "sha256:" + hashlib.sha256(raw).hexdigest() != manifest_digest:
+        raise ValueError("OCI chart manifest digest mismatch")
+    manifest = json.loads(raw)
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("schemaVersion") != 2
+        or manifest.get("mediaType", OCI_MANIFEST) != OCI_MANIFEST
+        or not isinstance(manifest.get("layers"), list)
+    ):
+        raise ValueError("invalid OCI chart manifest")
+    layers = [
+        layer
+        for layer in manifest["layers"]
+        if isinstance(layer, dict) and layer.get("mediaType") == HELM_CHART_LAYER
+    ]
+    if len(layers) != 1:
+        raise ValueError("OCI chart must have exactly one Helm content layer")
+    layer = layers[0]
+    digest, size = layer.get("digest"), layer.get("size")
+    if (
+        not isinstance(digest, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+        or type(size) is not int
+        or not 0 < size <= MAX_CHART_ARCHIVE_BYTES
+    ):
+        raise ValueError("invalid OCI chart content descriptor")
+
+    archive = directory / "chart.tgz"
+    fetch("blob", digest, archive)
+    if archive.stat().st_size != size:
+        raise ValueError("OCI chart archive size mismatch")
+    if "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+        raise ValueError("OCI chart archive digest mismatch")
+    return archive, digest
+
+
 def cmd_preflight(args: argparse.Namespace) -> int:
     version = args.version or read_pin(args.version_file)
     values = tuple(filter(None, (value.strip() for value in args.values.split(","))))
@@ -946,7 +1028,27 @@ def cmd_preflight(args: argparse.Namespace) -> int:
         return 1
     context = preflight_context(args, version, host or "<disabled>")
     print_summary(args.app, args.env, args.tag, args.chart, version, args.version_file)
-    show = helm_show(args.chart, version)
+    if args.chart.startswith("oci://ghcr.io/democratizedspace/charts/dspace@"):
+        try:
+            with tempfile.TemporaryDirectory(prefix="sugarkube-chart-") as directory:
+                archive, digest = verified_oci_chart(args.chart, Path(directory))
+                return check_preflight(args, version, values, host, context, str(archive), digest)
+        except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+            print(f"ERROR: verified chart preflight failed; {context}: {error}", file=sys.stderr)
+            return 1
+    return check_preflight(args, version, values, host, context, args.chart)
+
+
+def check_preflight(
+    args: argparse.Namespace,
+    version: str,
+    values: tuple[str, ...],
+    host: str,
+    context: str,
+    render_chart: str,
+    archive_digest: str = "",
+) -> int:
+    show = helm_show(render_chart, "" if archive_digest else version)
     if show.returncode != 0:
         print(
             f"ERROR: helm show failed; {context}: {(show.stderr or show.stdout).strip()}",
@@ -971,7 +1073,9 @@ def cmd_preflight(args: argparse.Namespace) -> int:
         env=args.env,
         release=args.release,
         namespace=args.namespace,
-        chart=args.chart,
+        chart=render_chart,
+        chart_origin=args.chart if archive_digest else "",
+        chart_archive_digest=archive_digest,
         version=version,
         values=values,
         tag=args.tag,
