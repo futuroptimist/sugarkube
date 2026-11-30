@@ -2054,20 +2054,21 @@ app-deploy app env='staging' tag='' config='' manifest='' evidence='' staging_ev
       if [ -z "${chart_version}" ]; then
         chart_version="$(sed -e 's/#.*$//' -e '/^[[:space:]]*$/d' "${SUGARKUBE_VERSION_FILE}" | head -n1)"
       fi
-      immutable_chart_version="$(python3 "{{ justfile_directory() }}/scripts/dspace_release_manifest.py" \
-        immutable-staging-chart-version --manifest "${release_manifest}")"
-      if [ -n "${immutable_chart_version}" ]; then
-        [ "${SUGARKUBE_ENV}" = staging ] || { echo "ERROR: immutable rollout is staging only." >&2; exit 2; }
+      deployment_coordinates="$(python3 "{{ justfile_directory() }}/scripts/dspace_release_manifest.py" preflight \
+        --manifest "${release_manifest}" --environment "${SUGARKUBE_ENV}" \
+        --image-tag "${SUGARKUBE_TAG}" --chart-version "${chart_version}" \
+        --chart-ref "${SUGARKUBE_CHART}" --allow-immutable-staging --print-deployment-coordinates)"
+      chart_coordinate="${deployment_coordinates%%$'\n'*}"
+      image_coordinate="${deployment_coordinates#*$'\n'}"
+      immutable_chart_version=''
+      if [[ "${image_coordinate}" == *$'\n'* ]]; then
+        [[ "${SUGARKUBE_ENV}" = staging ]] || { echo "ERROR: immutable rollout is staging only." >&2; exit 2; }
+        immutable_chart_version="${image_coordinate#*$'\n'}"
+        image_coordinate="${image_coordinate%%$'\n'*}"
         export SUGARKUBE_VERSION="${immutable_chart_version}"
         export SUGARKUBE_VERSION_FILE=''
         chart_version="${immutable_chart_version}"
       fi
-      deployment_coordinates="$(python3 "{{ justfile_directory() }}/scripts/dspace_release_manifest.py" preflight \
-        --manifest "${release_manifest}" --environment "${SUGARKUBE_ENV}" \
-        --image-tag "${SUGARKUBE_TAG}" --chart-version "${chart_version}" \
-        --chart-ref "${SUGARKUBE_CHART}" --print-deployment-coordinates)"
-      chart_coordinate="${deployment_coordinates%%$'\n'*}"
-      image_coordinate="${deployment_coordinates#*$'\n'}"
       [[ "${image_coordinate}" =~ ^[a-z0-9._-]+@sha256:[0-9a-f]{64}$ ]] || { echo "ERROR: missing reviewed image digest" >&2; exit 2; }
       if [ -z "${evidence_output}" ]; then
         evidence_output="$(python3 "{{ justfile_directory() }}/scripts/dspace_release_manifest.py" evidence-path --manifest "${release_manifest}")"
@@ -2094,6 +2095,10 @@ app-deploy app env='staging' tag='' config='' manifest='' evidence='' staging_ev
         --manifest "${release_manifest}" --output "${evidence_output}" \
         --environment "${SUGARKUBE_ENV}" --release "${SUGARKUBE_RELEASE}" --namespace "${SUGARKUBE_NAMESPACE}")"
       helm_description="sugarkube-release-manifest:${evidence_reservation}"
+      if [ -n "${immutable_chart_version}" ]; then
+        helm_description="$(python3 "{{ justfile_directory() }}/scripts/dspace_release_manifest.py" \
+          helm-invocation-description --manifest "${release_manifest}" --reservation "${evidence_reservation}")"
+      fi
       mutation_marker="$(mktemp)"
       rm -f "${mutation_marker}"
     fi
@@ -2399,7 +2404,7 @@ dspace-oci-deploy env='staging' tag='' manifest='' evidence='' staging_evidence=
       "${values[6]}" "${values[2]}" "${values[3]}" "${values[4]}" "${values[5]}" "${values[7]}" "${values[8]}" "${values[9]}" "${values[10]}"
 
 # Use the existing guarded mutation, with no semantic alias or saved pre-deploy record.
-dspace-immutable-staging-deploy coordinates native_summary rollout_evidence smoke_runner approved_by config='':
+dspace-immutable-staging-deploy coordinates native_summary rollout_evidence smoke_runner approved_by config='' image_tag='' provider='token-place':
     #!/usr/bin/env bash
     set -Eeuo pipefail
     umask 077
@@ -2407,20 +2412,20 @@ dspace-immutable-staging-deploy coordinates native_summary rollout_evidence smok
     trap 'rm -rf -- "${inputs}"' EXIT
     tool="{{ justfile_directory() }}/scripts/dspace_release_manifest.py"
     python3 "${tool}" immutable-staging-input --coordinates {{ quote(coordinates) }} \
-      --native-summary {{ quote(native_summary) }} --approved-by {{ quote(approved_by) }} >"${inputs}/candidate.json"
+      --native-summary {{ quote(native_summary) }} --approved-by {{ quote(approved_by) }} \
+      --image-tag {{ quote(image_tag) }} --provider {{ quote(provider) }} >"${inputs}/candidate.json"
     tag="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["imageTag"])' <"${inputs}/candidate.json")"
     just --justfile "{{ justfile_directory() }}/justfile" app-deploy dspace staging "${tag}" \
       "config="{{ quote(config) }} "manifest=${inputs}/candidate.json" \
       "evidence="{{ quote(rollout_evidence) }} "smoke_runner="{{ quote(smoke_runner) }} \
       "kubeconfig=${HOME}/.kube/config-sugarkube-staging"
 
-# Run only after the tested staging pair has completed QA, soak and rollback checks.
-dspace-finalize-staging-release rollout_evidence acceptance smoke_runner config='':
+# Reverify a bound staging rollout. Prints proof without publishing or modifying cluster state.
+dspace-reverify-immutable-staging rollout_evidence smoke_runner config='':
     #!/usr/bin/env bash
     set -Eeuo pipefail
-    python3 "{{ justfile_directory() }}/scripts/dspace_finalized_staging_release.py" \
-      --rollout {{ quote(rollout_evidence) }} --acceptance {{ quote(acceptance) }} \
-      --smoke-runner {{ quote(smoke_runner) }} --config {{ quote(config) }}
+    python3 "{{ justfile_directory() }}/scripts/dspace_immutable_staging.py" \
+      --rollout {{ quote(rollout_evidence) }} --smoke-runner {{ quote(smoke_runner) }} --config {{ quote(config) }}
 
 # Use this for optional canary/smoke testing before or alongside apex promotion workflows.
 dspace-oci-deploy-prod-subdomain tag='' manifest='' evidence='' staging_evidence='' smoke_runner='' kubeconfig='' staging_kubeconfig='' confirm='':

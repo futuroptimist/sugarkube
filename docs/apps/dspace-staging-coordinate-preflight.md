@@ -78,5 +78,5 @@ coordinates is the separate [owner-run immutable staging path][staging],
 which revalidates the exact artifacts and verifies the Helm and runtime
 result. Neither this command nor a valid result authorizes that operation.
 
-[staging]: dspace-immutable-staging-release.md
+[staging]: dspace-immutable-staging.md
 [dspace-pr]: https://github.com/democratizedspace/dspace/pull/4903

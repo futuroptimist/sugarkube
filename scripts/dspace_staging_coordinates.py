@@ -114,7 +114,7 @@ def valid_completion_time(value):
     return True
 
 
-def validate_coordinates(receipt):
+def validate_coordinates(receipt, *, immutable_staging=False):
     require(
         fields(
             receipt,
@@ -133,7 +133,11 @@ def validate_coordinates(receipt):
         and receipt["schema"] == "dspace-staging-coordinates-v1"
         and receipt["environment"] == "staging"
         and receipt["app"] == "dspace"
-        and receipt["applicationVersion"] == "3.1.0"
+        and (
+            matches(receipt["applicationVersion"], VERSION_PATTERN)
+            if immutable_staging
+            else receipt["applicationVersion"] == "3.1.0"
+        )
         and receipt["evidenceType"] == "offline-oci-metadata-correlation"
         and receipt["deploymentAuthorized"] is False
         and matches(receipt["sourceRevision"], SHA)
@@ -240,7 +244,8 @@ def validate_native_summary(receipt, native_raw):
         and native["tree"] == receipt["sourceTree"]
         and native["appVersion"] == receipt["applicationVersion"]
         and matches(native["node"], VERSION_PATTERN)
-        and native["runtimeVersion"] == f"v3.1.0+{receipt['sourceRevision'][:7]}"
+        and native["runtimeVersion"]
+        == f"v{receipt['applicationVersion']}+{receipt['sourceRevision'][:7]}"
         and matches(native["workflowSha"], SHA)
         and matches(native["runId"], RUN_ID)
         and matches(native["runAttempt"], RUN_ID)

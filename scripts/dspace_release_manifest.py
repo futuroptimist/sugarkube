@@ -31,6 +31,9 @@ UPSTREAM_FIELDS_V1 = (
 UPSTREAM_FIELDS_V2 = UPSTREAM_FIELDS_V1[:4] + ("chartSourceRevision",) + UPSTREAM_FIELDS_V1[4:]
 STAGING_IMMUTABLE_SCHEMA = 3
 STAGING_IMMUTABLE_KIND = "dspace-immutable-staging-rollout"
+STAGING_HELM_DESCRIPTION = re.compile(
+    r"sugarkube-immutable-staging:([a-f0-9]{64}):sha256:[a-f0-9]{64}"
+)
 STAGING_IMMUTABLE_FIELDS = UPSTREAM_FIELDS_V1[:-1] + (
     "kind",
     "imagePlatforms",
@@ -247,9 +250,8 @@ def _validate_upstream(value: dict[str, Any]) -> None:
             type(value["schemaVersion"]) is not int
             or value["kind"] != STAGING_IMMUTABLE_KIND
             or value["environment"] != "staging"
-            or value["applicationVersion"] != "3.1.0"
         ):
-            raise ManifestError("immutable rollout records are staging-only for DSPACE 3.1.0")
+            raise ManifestError("immutable rollout records are staging-only")
     else:
         _upstream_fields(value)
     if value["app"] != "dspace":
@@ -280,17 +282,11 @@ def _validate_upstream(value: dict[str, Any]) -> None:
     if not isinstance(value["chartVersion"], str) or not SEMVER_RE.fullmatch(value["chartVersion"]):
         raise ManifestError("chartVersion must be strict SemVer")
     if immutable:
-        if tag != "main-" + sha[:7]:
-            raise ManifestError("immutable staging rollout must use the main source tag")
         # The existing coordinate validator checks the exact AMD64 and ARM64 descriptors.
         _validate_staging_coordinates(_staging_coordinates(value))
         module = _coordinates_module()
-        if value["chartVersion"] in {"3.1.1", "3.1.2", "3.1.3"} or value["imageDigest"] in {
-            item["digest"] for item in value["imagePlatforms"].values()
-        }:
-            raise ManifestError(
-                "immutable staging must not reuse historical chart or index identities"
-            )
+        if value["imageDigest"] in {item["digest"] for item in value["imagePlatforms"].values()}:
+            raise ManifestError("immutable staging index and platform digests must be different")
         native = value["nativeVerification"]
         if not (
             module.fields(native, "node", "workflowSha", "runId", "runAttempt", "summaryDigest")
@@ -345,7 +341,7 @@ def _validate_staging_coordinates(coordinates: dict[str, Any]) -> None:
 def staging_native_expectations(value):
     return {
         "node": value["nativeVerification"]["node"],
-        "runtimeVersion": "v3.1.0+" + value["sourceRevision"][:7],
+        "runtimeVersion": f"v{value['applicationVersion']}+{value['sourceRevision'][:7]}",
     }
 
 
@@ -369,11 +365,13 @@ def verify_immutable_staging_registry(value, read):
         raise ManifestError(str(exc)) from exc
 
 
-def immutable_staging_candidate(coordinates, native_raw, approved_by, approved_at):
+def immutable_staging_candidate(
+    coordinates, native_raw, approved_by, approved_at, provider="token-place", image_tag=""
+):
     """Translate existing immutable coordinates into an ephemeral rollout input."""
     module = _coordinates_module()
     try:
-        module.validate_coordinates(coordinates)
+        module.validate_coordinates(coordinates, immutable_staging=True)
         native = module.validate_native_summary(coordinates, native_raw)
     except module.PreflightError as exc:
         raise ManifestError(str(exc)) from exc
@@ -384,9 +382,9 @@ def immutable_staging_candidate(coordinates, native_raw, approved_by, approved_a
             "schemaVersion": STAGING_IMMUTABLE_SCHEMA,
             "kind": STAGING_IMMUTABLE_KIND,
             "app": "dspace",
-            "applicationVersion": "3.1.0",
+            "applicationVersion": coordinates["applicationVersion"],
             "sourceRevision": source,
-            "imageTag": "main-" + source[:7],
+            "imageTag": image_tag or "main-" + source[:7],
             "imageDigest": image["digest"],
             "imagePlatforms": image["platforms"],
             "chartVersion": chart["version"],
@@ -398,7 +396,7 @@ def immutable_staging_candidate(coordinates, native_raw, approved_by, approved_a
             },
             "recordType": "candidate",
             "environment": "staging",
-            "expectedDefaultChatProvider": "token-place",
+            "expectedDefaultChatProvider": provider,
             "approvedAt": approved_at,
             "approvedBy": approved_by,
         },
@@ -478,12 +476,10 @@ def validate(value: dict[str, Any], finalized: bool | None = None) -> dict[str, 
     except ValueError as exc:
         raise ManifestError("approvedAt is not a valid UTC timestamp") from exc
     if finalized:
-        if value["schemaVersion"] == STAGING_IMMUTABLE_SCHEMA and (
-            not isinstance(value["rolloutBinding"], str)
-            or not re.fullmatch(r"sugarkube-release-manifest:[a-f0-9]{64}", value["rolloutBinding"])
-            or "runtimeVerification" not in value
-        ):
-            raise ManifestError("immutable staging rollout requires a bound Helm and runtime proof")
+        if value["schemaVersion"] == STAGING_IMMUTABLE_SCHEMA:
+            validate_staging_helm_binding(value)
+            if "runtimeVerification" not in value:
+                raise ManifestError("immutable staging rollout requires runtime proof")
         if (
             not isinstance(value["helmRevision"], int)
             or isinstance(value["helmRevision"], bool)
@@ -598,6 +594,31 @@ def reservation_path(output: Path) -> Path:
     """Return the non-secret sidecar used to reserve an evidence destination."""
     normalized = output.expanduser().resolve(strict=False)
     return normalized.with_name(normalized.name + RESERVATION_SUFFIX)
+
+
+def helm_invocation_description(candidate: dict[str, Any], reservation: str) -> str:
+    """Bind the Helm invocation to its reservation and, for immutable staging, the pair."""
+    validate(candidate, False)
+    if candidate["schemaVersion"] != STAGING_IMMUTABLE_SCHEMA:
+        return f"sugarkube-release-manifest:{reservation}"
+    if not re.fullmatch(r"[a-f0-9]{64}", reservation):
+        raise ManifestError("invalid immutable staging reservation")
+    raw = json.dumps(candidate, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    return f"sugarkube-immutable-staging:{reservation}:sha256:{digest}"
+
+
+def validate_staging_helm_binding(rollout: dict[str, Any]) -> dict[str, Any]:
+    """Recompute the immutable candidate fingerprint from the observed rollout."""
+    binding = rollout["rolloutBinding"]
+    match = STAGING_HELM_DESCRIPTION.fullmatch(binding) if isinstance(binding, str) else None
+    if not match:
+        raise ManifestError("immutable staging rollout lacks a valid Helm binding")
+    candidate = {name: rollout[name] for name in candidate_fields(rollout)}
+    candidate["recordType"] = "candidate"
+    if helm_invocation_description(candidate, match.group(1)) != binding:
+        raise ManifestError("immutable staging Helm binding does not match the candidate")
+    return candidate
 
 
 def _candidate_fingerprint(value: dict[str, Any]) -> str:
@@ -1442,8 +1463,11 @@ def main(argv: list[str] | None = None) -> int:
     immutable.add_argument("--coordinates", type=Path, required=True)
     immutable.add_argument("--native-summary", type=Path, required=True)
     immutable.add_argument("--approved-by", required=True)
-    select = sub.add_parser("immutable-staging-chart-version")
-    select.add_argument("--manifest", type=Path, required=True)
+    immutable.add_argument("--image-tag", default="")
+    immutable.add_argument("--provider", choices=sorted(PROVIDERS), default="token-place")
+    binding = sub.add_parser("helm-invocation-description")
+    binding.add_argument("--manifest", type=Path, required=True)
+    binding.add_argument("--reservation", required=True)
     check = sub.add_parser("validate")
     check.add_argument("--manifest", type=Path, required=True)
     check.add_argument("--final", action="store_const", const=True, default=None)
@@ -1453,6 +1477,7 @@ def main(argv: list[str] | None = None) -> int:
     flight.add_argument("--chart-ref", default=CHART_REF)
     flight.add_argument("--oras-command", default=os.environ.get("SUGARKUBE_ORAS_COMMAND", "oras"))
     flight.add_argument("--environment")
+    flight.add_argument("--allow-immutable-staging", action="store_true")
     flight.add_argument("--image-tag")
     flight.add_argument("--chart-version")
     flight.add_argument("--print-chart-coordinate", action="store_true")
@@ -1520,17 +1545,22 @@ def main(argv: list[str] | None = None) -> int:
                 ) from exc
             stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             sys.stdout.write(
-                _canonical(immutable_staging_candidate(pair, native, args.approved_by, stamp))
+                _canonical(
+                    immutable_staging_candidate(
+                        pair, native, args.approved_by, stamp, args.provider, args.image_tag
+                    )
+                )
             )
-        elif args.command == "immutable-staging-chart-version":
-            value = validate(_object(args.manifest), False)
-            if value["schemaVersion"] == STAGING_IMMUTABLE_SCHEMA:
-                print(value["chartVersion"])
+        elif args.command == "helm-invocation-description":
+            print(helm_invocation_description(_object(args.manifest), args.reservation))
         elif args.command == "validate":
             result = validate(_object(args.manifest), args.final)
             sys.stdout.write(_canonical(result))
         elif args.command == "preflight":
             source = _object(args.manifest)
+            immutable = source.get("schemaVersion") == STAGING_IMMUTABLE_SCHEMA
+            if immutable and (not args.allow_immutable_staging or args.environment != "staging"):
+                raise ManifestError("immutable staging requires the guarded staging deploy path")
             result = preflight(
                 source,
                 args.image_ref,
@@ -1538,11 +1568,13 @@ def main(argv: list[str] | None = None) -> int:
                 args.oras_command,
                 args.environment,
                 args.image_tag,
-                args.chart_version,
+                source["chartVersion"] if immutable else args.chart_version,
             )
             if args.print_deployment_coordinates:
                 sys.stdout.write(chart_coordinate(source) + "\n")
                 sys.stdout.write(f"{source['imageTag']}@{source['imageDigest']}\n")
+                if immutable:
+                    print(source["chartVersion"])
             elif args.print_chart_coordinate:
                 sys.stdout.write(chart_coordinate(source) + "\n")
             else:
@@ -1557,7 +1589,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.namespace,
                 args.reservation,
             )
-            invocation_description = f"sugarkube-release-manifest:{args.reservation}"
+            invocation_description = helm_invocation_description(source, args.reservation)
             results = preflight(
                 source,
                 args.image_ref,

@@ -29,7 +29,8 @@ def encode(value):
 
 
 class Fixture:
-    def __init__(self, home, fault=None, *, chart_version=VERSION):
+    def __init__(self, home, fault=None, *, chart_version=VERSION, app_version=APP):
+        runtime_version = f"v{app_version}+{SOURCE[:7]}"
         self.calls = []
         self.documents = {}
         self.context = b"sugar-staging\n"
@@ -54,7 +55,7 @@ class Fixture:
                         },
                         "Env": [
                             f"NODE_VERSION={NODE}",
-                            f"DSPACE_VERSION={RUNTIME if fault != 'runtime' else 'v3.0.2'}",
+                            f"DSPACE_VERSION={runtime_version if fault != 'runtime' else 'v3.0.2'}",
                         ],
                     },
                 },
@@ -116,11 +117,11 @@ class Fixture:
             {
                 "name": "dspace",
                 "version": chart_version,
-                "appVersion": APP,
+                "appVersion": app_version,
                 "annotations": {
                     adapter.SOURCE: adapter.REPOSITORY,
                     adapter.REVISION: "1" * 40 if fault == "chart-source" else SOURCE,
-                    adapter.VERSION: chart_version if fault == "config-version" else APP,
+                    adapter.VERSION: chart_version if fault == "config-version" else app_version,
                 },
             },
         )
@@ -135,7 +136,7 @@ class Fixture:
                 "annotations": {
                     adapter.SOURCE: adapter.REPOSITORY,
                     adapter.REVISION: SOURCE,
-                    adapter.VERSION: APP if fault == "chart-version" else chart_version,
+                    adapter.VERSION: app_version if fault == "chart-version" else chart_version,
                 },
                 "layers": [
                     {"mediaType": adapter.HELM_PROVENANCE, "size": 32, "digest": PROVENANCE},
@@ -149,7 +150,7 @@ class Fixture:
             "app": "dspace",
             "sourceRevision": SOURCE,
             "sourceTree": TREE,
-            "applicationVersion": APP,
+            "applicationVersion": app_version,
             "image": {
                 "repository": adapter.IMAGE,
                 "digest": image_digest,
@@ -171,9 +172,9 @@ class Fixture:
             "indexDigest": image_digest,
             "sourceSha": SOURCE,
             "tree": TREE,
-            "appVersion": APP,
+            "appVersion": app_version,
             "node": NODE,
-            "runtimeVersion": RUNTIME,
+            "runtimeVersion": runtime_version,
             "workflowSha": WORKFLOW,
             "runId": "1729",
             "runAttempt": "2",
@@ -187,7 +188,7 @@ class Fixture:
             "environment": "staging",
             "approvalRef": self.receipt["approvalRef"],
             "sourceRevision": SOURCE,
-            "applicationVersion": APP,
+            "applicationVersion": app_version,
             "imageDigest": image_digest,
             "chartVersion": chart_version,
             "chartDigest": chart_digest,
