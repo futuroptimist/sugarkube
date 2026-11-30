@@ -957,7 +957,24 @@ def verified_oci_chart(chart: str, directory: Path) -> tuple[Path, str]:
             timeout=120,
         )
         if result.returncode:
-            raise ValueError(f"ORAS {kind} fetch failed")
+            # Registry errors can contain signed URLs and authentication details.
+            # Match common failures but never interpolate the process output.
+            diagnostic = result.stderr[:8192].lower()
+            if re.search(
+                rb"unauthorized|forbidden|authentication required|denied|\b40[13]\b", diagnostic
+            ):
+                reason = "registry access denied; check ORAS login and package access"
+            elif re.search(rb"manifest unknown|blob unknown|not found|\b404\b", diagnostic):
+                reason = "registry object not found; check the pinned chart or layer"
+            elif re.search(
+                rb"timeout|timed out|no such host|connection refused|"
+                rb"network is unreachable|tls handshake",
+                diagnostic,
+            ):
+                reason = "registry connection failed; check connectivity"
+            else:
+                reason = "registry request failed"
+            raise ValueError(f"ORAS {kind} fetch failed (exit {result.returncode}): {reason}")
 
     manifest_path = directory / "manifest.json"
     fetch("manifest", manifest_digest, manifest_path)
