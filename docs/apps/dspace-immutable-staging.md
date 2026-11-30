@@ -24,7 +24,11 @@ or authorize production. DSPACE owns release selection and final QA evidence.
 
    The wrapper verifies the registry bytes by digest, both native platform
    manifests, and the image and chart source identity. It pins both digests
-   and uses the provided chart version for this invocation only. Helm's
+   and uses the provided chart version for this invocation only.
+   Render validation uses a local chart archive after Sugarkube verifies the OCI
+   manifest digest and the Helm content layer size and digest. ORAS fetches
+   both. This keeps registry status messages out of the resource inventory
+   check. Helm still deploys the same digest-qualified OCI coordinate. Its
    deployment description binds the reservation to a hash of the actual
    candidate. After a successful rollout and runtime smoke test, preserve the
    private rollout output. It is operational evidence, not a QA checkoff
