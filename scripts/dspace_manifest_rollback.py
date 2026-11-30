@@ -23,8 +23,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts import app_config  # noqa: E402
 from scripts import app_chart  # noqa: E402
+from scripts import app_config  # noqa: E402
 from scripts import dspace_release_manifest as release  # noqa: E402
 
 SCHEMA_VERSION = 1
@@ -859,6 +859,8 @@ def _rollback(args: argparse.Namespace, runner: Runner, staged_directory: Path) 
         baseline = release.validate(release._object(args.manifest), True)
     except release.ManifestError as exc:
         raise RollbackError(f"target must be finalized DSPACE release evidence: {exc}") from exc
+    if baseline["schemaVersion"] == release.STAGING_IMMUTABLE_SCHEMA:
+        raise RollbackError("immutable staging rollout is not a supported rollback target")
     if baseline["environment"] != args.environment:
         raise RollbackError("target manifest environment does not match selected environment")
     configuration_reconciliation = getattr(args, "configuration_reconciliation", False)

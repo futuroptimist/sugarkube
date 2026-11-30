@@ -73,9 +73,10 @@ Success prints `sugarkube-dspace-staging-preflight-v1` JSON with
 It is intentionally not compatible with the existing `candidate`, `final`,
 or production `staging-gate` interfaces. No existing semantic-release or
 production gate is changed. Do not translate evidence into a normal release
-manifest, supply a fictitious alias, or pass these coordinates to a mutation
-command. A separately approved staging operation would need to bind and
-validate installed chart/image digests and runtime evidence before completion.
-Neither this command nor a valid result authorizes that operation.
+manifest or supply a fictitious alias. The only staging adapter for these
+coordinates is the separate [owner-run immutable staging path][staging],
+which revalidates the exact artifacts and verifies the Helm and runtime
+result. Neither this command nor a valid result authorizes that operation.
 
+[staging]: dspace-immutable-staging.md
 [dspace-pr]: https://github.com/democratizedspace/dspace/pull/4903

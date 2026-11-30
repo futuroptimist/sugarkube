@@ -639,7 +639,7 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
         if named_http_port(containers[0], "pod/replica identity") != proxy_port:
             fail("pod/replica identity")
         image_id = statuses[0].get("imageID") if len(statuses) == 1 else None
-        if image_id_digest(image_id) != expected["digest"]:
+        if image_id_digest(image_id) not in release_manifest.runtime_image_digests(manifest):
             fail("pod/replica identity")
         name = metadata.get("name")
         if not isinstance(name, str) or not name:

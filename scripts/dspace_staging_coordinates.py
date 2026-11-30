@@ -114,7 +114,7 @@ def valid_completion_time(value):
     return True
 
 
-def validate_inputs(receipt, approval, native_raw):
+def validate_coordinates(receipt, *, immutable_staging=False):
     require(
         fields(
             receipt,
@@ -133,7 +133,11 @@ def validate_inputs(receipt, approval, native_raw):
         and receipt["schema"] == "dspace-staging-coordinates-v1"
         and receipt["environment"] == "staging"
         and receipt["app"] == "dspace"
-        and receipt["applicationVersion"] == "3.1.0"
+        and (
+            matches(receipt["applicationVersion"], VERSION_PATTERN)
+            if immutable_staging
+            else receipt["applicationVersion"] == "3.1.0"
+        )
         and receipt["evidenceType"] == "offline-oci-metadata-correlation"
         and receipt["deploymentAuthorized"] is False
         and matches(receipt["sourceRevision"], SHA)
@@ -141,6 +145,10 @@ def validate_inputs(receipt, approval, native_raw):
         and matches(receipt["approvalRef"], r"[A-Za-z0-9_-]{1,128}"),
         "invalid staging coordinate receipt",
     )
+    validate_artifacts(receipt)
+
+
+def validate_artifacts(receipt):
     image, chart = receipt["image"], receipt["chart"]
     require(
         fields(image, "repository", "digest", "platforms")
@@ -157,6 +165,11 @@ def validate_inputs(receipt, approval, native_raw):
         and matches(chart["contentDigest"], DIGEST),
         "invalid pinned staging OCI coordinates",
     )
+
+
+def validate_inputs(receipt, approval, native_raw):
+    validate_coordinates(receipt)
+    image, chart = receipt["image"], receipt["chart"]
     require(
         fields(
             approval,
@@ -189,10 +202,22 @@ def validate_inputs(receipt, approval, native_raw):
         and matches(approval["nativeSummaryDigest"], DIGEST),
         "missing or mismatched independent staging approval",
     )
-    native = parse(native_raw, MAX_INPUT)
+    native = validate_native_summary(receipt, native_raw)
     require(
         content_digest(native_raw) == approval["nativeSummaryDigest"]
-        and fields(
+        and native["workflowSha"] == approval["nativeWorkflowSha"]
+        and native["runId"] == approval["nativeRunId"]
+        and native["runAttempt"] == approval["nativeRunAttempt"],
+        "native verifier summary does not match the approved evidence",
+    )
+    return native
+
+
+def validate_native_summary(receipt, native_raw):
+    image = receipt["image"]
+    native = parse(native_raw, MAX_INPUT)
+    require(
+        fields(
             native,
             "schema",
             "image",
@@ -219,10 +244,11 @@ def validate_inputs(receipt, approval, native_raw):
         and native["tree"] == receipt["sourceTree"]
         and native["appVersion"] == receipt["applicationVersion"]
         and matches(native["node"], VERSION_PATTERN)
-        and native["runtimeVersion"] == f"v3.1.0+{receipt['sourceRevision'][:7]}"
-        and native["workflowSha"] == approval["nativeWorkflowSha"]
-        and native["runId"] == approval["nativeRunId"]
-        and native["runAttempt"] == approval["nativeRunAttempt"]
+        and native["runtimeVersion"]
+        == f"v{receipt['applicationVersion']}+{receipt['sourceRevision'][:7]}"
+        and matches(native["workflowSha"], SHA)
+        and matches(native["runId"], RUN_ID)
+        and matches(native["runAttempt"], RUN_ID)
         and valid_completion_time(native["completedAt"])
         and fields(native["platforms"], *PLATFORMS)
         and all(
@@ -442,12 +468,12 @@ def preflight(receipt, approval, native_raw, *, home, read=command):
     }
 
 
-def input_bytes(path):
+def input_bytes(path, *, limit=MAX_INPUT):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as handle:
         require(stat.S_ISREG(os.fstat(handle.fileno()).st_mode), "expected a regular input file")
-        raw = handle.read(MAX_INPUT + 1)
-        require(len(raw) <= MAX_INPUT, "input file exceeds the size limit")
+        raw = handle.read(limit + 1)
+        require(len(raw) <= limit, "input file exceeds the size limit")
         return raw
 
 
