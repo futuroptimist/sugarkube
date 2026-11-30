@@ -150,6 +150,9 @@ def test_guarded_just_entry_forwards_only_staging_pair(tmp_path):
 
     just = shutil.which("just")
     if just is None:
+        # TODO: Provision just in the shared Python test bootstrap.
+        # Root cause: Python-only test environments may omit the just binary.
+        # Estimated fix: Add just when the test tool setup is consolidated.
         pytest.skip("just is not installed")
     home = tmp_path / "home"
     home.mkdir()
