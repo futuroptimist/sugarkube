@@ -29,7 +29,7 @@ def encode(value):
 
 
 class Fixture:
-    def __init__(self, home, fault=None):
+    def __init__(self, home, fault=None, *, chart_version=VERSION):
         self.calls = []
         self.documents = {}
         self.context = b"sugar-staging\n"
@@ -115,12 +115,12 @@ class Fixture:
             "blob",
             {
                 "name": "dspace",
-                "version": VERSION,
+                "version": chart_version,
                 "appVersion": APP,
                 "annotations": {
                     adapter.SOURCE: adapter.REPOSITORY,
                     adapter.REVISION: "1" * 40 if fault == "chart-source" else SOURCE,
-                    adapter.VERSION: VERSION if fault == "config-version" else APP,
+                    adapter.VERSION: chart_version if fault == "config-version" else APP,
                 },
             },
         )
@@ -135,7 +135,7 @@ class Fixture:
                 "annotations": {
                     adapter.SOURCE: adapter.REPOSITORY,
                     adapter.REVISION: SOURCE,
-                    adapter.VERSION: APP if fault == "chart-version" else VERSION,
+                    adapter.VERSION: APP if fault == "chart-version" else chart_version,
                 },
                 "layers": [
                     {"mediaType": adapter.HELM_PROVENANCE, "size": 32, "digest": PROVENANCE},
@@ -157,7 +157,7 @@ class Fixture:
             },
             "chart": {
                 "repository": "oci://" + adapter.CHART,
-                "version": VERSION,
+                "version": chart_version,
                 "digest": chart_digest,
                 "contentDigest": CONTENT,
             },
@@ -189,7 +189,7 @@ class Fixture:
             "sourceRevision": SOURCE,
             "applicationVersion": APP,
             "imageDigest": image_digest,
-            "chartVersion": VERSION,
+            "chartVersion": chart_version,
             "chartDigest": chart_digest,
             "nativeArtifactId": "1730",
             "nativeSummaryDigest": adapter.content_digest(encode(self.native)),

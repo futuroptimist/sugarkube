@@ -29,6 +29,14 @@ UPSTREAM_FIELDS_V1 = (
     "semanticTag",
 )
 UPSTREAM_FIELDS_V2 = UPSTREAM_FIELDS_V1[:4] + ("chartSourceRevision",) + UPSTREAM_FIELDS_V1[4:]
+STAGING_IMMUTABLE_SCHEMA = 3
+STAGING_IMMUTABLE_KIND = "dspace-immutable-staging-rollout"
+STAGING_IMMUTABLE_FIELDS = UPSTREAM_FIELDS_V1[:-1] + (
+    "kind",
+    "imagePlatforms",
+    "chartContentDigest",
+    "nativeVerification",
+)
 # Retain the public constants for schema-v1 callers and tests.
 UPSTREAM_FIELDS = UPSTREAM_FIELDS_V1
 CANDIDATE_SUFFIX = (
@@ -203,28 +211,47 @@ def _upstream_fields(value: dict[str, Any]) -> tuple[str, ...]:
 
 
 def candidate_fields(value: dict[str, Any]) -> tuple[str, ...]:
+    if value.get("schemaVersion") == STAGING_IMMUTABLE_SCHEMA:
+        if value.get("kind") != STAGING_IMMUTABLE_KIND:
+            raise ManifestError("immutable schemaVersion requires the staging rollout kind")
+        return STAGING_IMMUTABLE_FIELDS + CANDIDATE_SUFFIX
     return _upstream_fields(value) + CANDIDATE_SUFFIX
 
 
 def _final_fields(value: dict[str, Any]) -> tuple[str, ...]:
-    return candidate_fields(value) + FINAL_SUFFIX
+    fields = candidate_fields(value) + FINAL_SUFFIX
+    return (
+        fields + ("rolloutBinding",)
+        if value.get("schemaVersion") == STAGING_IMMUTABLE_SCHEMA
+        else fields
+    )
 
 
 def chart_source_revision(value: dict[str, Any]) -> str:
     """Return explicit v2 chart provenance or the schema-v1 same-source invariant."""
-    return value["sourceRevision"] if value["schemaVersion"] == 1 else value["chartSourceRevision"]
+    return value["chartSourceRevision"] if value["schemaVersion"] == 2 else value["sourceRevision"]
 
 
 def required_final_checks(value: dict[str, Any]) -> set[str]:
     """Return the evidence checks required by this record's schema."""
     checks = set(FINAL_FIXED_CHECKS)
-    if value["schemaVersion"] == 2:
+    if value["schemaVersion"] in {2, STAGING_IMMUTABLE_SCHEMA}:
         checks.update(SCHEMA_V2_FINAL_CHECKS)
     return checks
 
 
 def _validate_upstream(value: dict[str, Any]) -> None:
-    _upstream_fields(value)
+    immutable = value.get("schemaVersion") == STAGING_IMMUTABLE_SCHEMA
+    if immutable:
+        if (
+            type(value["schemaVersion"]) is not int
+            or value["kind"] != STAGING_IMMUTABLE_KIND
+            or value["environment"] != "staging"
+            or value["applicationVersion"] != "3.1.0"
+        ):
+            raise ManifestError("immutable rollout records are staging-only for DSPACE 3.1.0")
+    else:
+        _upstream_fields(value)
     if value["app"] != "dspace":
         raise ManifestError("app must be 'dspace'")
     if not isinstance(value["applicationVersion"], str) or not SEMVER_RE.fullmatch(
@@ -252,9 +279,131 @@ def _validate_upstream(value: dict[str, Any]) -> None:
             raise ManifestError(f"{field} must be a lowercase sha256 digest")
     if not isinstance(value["chartVersion"], str) or not SEMVER_RE.fullmatch(value["chartVersion"]):
         raise ManifestError("chartVersion must be strict SemVer")
-    semantic = value["semanticTag"]
-    if not isinstance(semantic, str) or semantic != f"v{value['applicationVersion']}":
-        raise ManifestError("semanticTag must equal v<applicationVersion>")
+    if immutable:
+        if tag != "main-" + sha[:7]:
+            raise ManifestError("immutable staging rollout must use the main source tag")
+        # The existing coordinate validator checks the exact AMD64 and ARM64 descriptors.
+        _validate_staging_coordinates(_staging_coordinates(value))
+        module = _coordinates_module()
+        if value["chartVersion"] in {"3.1.1", "3.1.2", "3.1.3"} or value["imageDigest"] in {
+            item["digest"] for item in value["imagePlatforms"].values()
+        }:
+            raise ManifestError(
+                "immutable staging must not reuse historical chart or index identities"
+            )
+        native = value["nativeVerification"]
+        if not (
+            module.fields(native, "node", "workflowSha", "runId", "runAttempt", "summaryDigest")
+            and module.matches(native["node"], module.VERSION_PATTERN)
+            and module.matches(native["workflowSha"], module.SHA)
+            and module.matches(native["runId"], module.RUN_ID)
+            and module.matches(native["runAttempt"], module.RUN_ID)
+            and module.matches(native["summaryDigest"], module.DIGEST)
+        ):
+            raise ManifestError("immutable staging requires the native verifier summary identity")
+    else:
+        semantic = value["semanticTag"]
+        if not isinstance(semantic, str) or semantic != f"v{value['applicationVersion']}":
+            raise ManifestError("semanticTag must equal v<applicationVersion>")
+
+
+def _coordinates_module():
+    try:
+        from scripts import dspace_staging_coordinates
+    except ModuleNotFoundError:
+        import dspace_staging_coordinates
+    return dspace_staging_coordinates
+
+
+def _staging_coordinates(value: dict[str, Any]) -> dict[str, Any]:
+    # For digest verification only, not a preflight receipt or approval.
+    return {
+        "applicationVersion": value["applicationVersion"],
+        "sourceRevision": value["sourceRevision"],
+        "image": {
+            "repository": IMAGE_REF,
+            "digest": value["imageDigest"],
+            "platforms": value["imagePlatforms"],
+        },
+        "chart": {
+            "repository": "oci://" + CHART_REF,
+            "version": value["chartVersion"],
+            "digest": value["chartDigest"],
+            "contentDigest": value["chartContentDigest"],
+        },
+    }
+
+
+def _validate_staging_coordinates(coordinates: dict[str, Any]) -> None:
+    module = _coordinates_module()
+    try:
+        module.validate_artifacts(coordinates)
+    except module.PreflightError as exc:
+        raise ManifestError(str(exc)) from exc
+
+
+def staging_native_expectations(value):
+    return {
+        "node": value["nativeVerification"]["node"],
+        "runtimeVersion": "v3.1.0+" + value["sourceRevision"][:7],
+    }
+
+
+def verify_immutable_staging_registry(value, read):
+    """Read the independent version tags and authenticate the exact digest-qualified bytes."""
+    module = _coordinates_module()
+    coordinates = _staging_coordinates(value)
+    try:
+        for reference, digest in (
+            (f"{IMAGE_REF}:{value['imageTag']}", value["imageDigest"]),
+            (f"{CHART_REF}:{value['chartVersion']}", value["chartDigest"]),
+        ):
+            descriptor = module.parse(
+                read(["oras", "manifest", "fetch", "--descriptor", reference], module.MAX_METADATA),
+                module.MAX_METADATA,
+            )
+            module.require(descriptor.get("digest") == digest, "immutable OCI tag does not match")
+        module.verify_platforms(read, coordinates, staging_native_expectations(value))
+        module.verify_chart(read, coordinates)
+    except module.PreflightError as exc:
+        raise ManifestError(str(exc)) from exc
+
+
+def immutable_staging_candidate(coordinates, native_raw, approved_by, approved_at):
+    """Translate existing immutable coordinates into an ephemeral rollout input."""
+    module = _coordinates_module()
+    try:
+        module.validate_coordinates(coordinates)
+        native = module.validate_native_summary(coordinates, native_raw)
+    except module.PreflightError as exc:
+        raise ManifestError(str(exc)) from exc
+    source = coordinates["sourceRevision"]
+    image, chart = coordinates["image"], coordinates["chart"]
+    return validate(
+        {
+            "schemaVersion": STAGING_IMMUTABLE_SCHEMA,
+            "kind": STAGING_IMMUTABLE_KIND,
+            "app": "dspace",
+            "applicationVersion": "3.1.0",
+            "sourceRevision": source,
+            "imageTag": "main-" + source[:7],
+            "imageDigest": image["digest"],
+            "imagePlatforms": image["platforms"],
+            "chartVersion": chart["version"],
+            "chartDigest": chart["digest"],
+            "chartContentDigest": chart["contentDigest"],
+            "nativeVerification": {
+                **{name: native[name] for name in ("node", "workflowSha", "runId", "runAttempt")},
+                "summaryDigest": module.content_digest(native_raw),
+            },
+            "recordType": "candidate",
+            "environment": "staging",
+            "expectedDefaultChatProvider": "token-place",
+            "approvedAt": approved_at,
+            "approvedBy": approved_by,
+        },
+        False,
+    )
 
 
 def validate_runtime_verification(
@@ -329,6 +478,12 @@ def validate(value: dict[str, Any], finalized: bool | None = None) -> dict[str, 
     except ValueError as exc:
         raise ManifestError("approvedAt is not a valid UTC timestamp") from exc
     if finalized:
+        if value["schemaVersion"] == STAGING_IMMUTABLE_SCHEMA and (
+            not isinstance(value["rolloutBinding"], str)
+            or not re.fullmatch(r"sugarkube-release-manifest:[a-f0-9]{64}", value["rolloutBinding"])
+            or "runtimeVerification" not in value
+        ):
+            raise ManifestError("immutable staging rollout requires a bound Helm and runtime proof")
         if (
             not isinstance(value["helmRevision"], int)
             or isinstance(value["helmRevision"], bool)
@@ -348,7 +503,7 @@ def validate(value: dict[str, Any], finalized: bool | None = None) -> dict[str, 
             if pod["name"] in names:
                 raise ManifestError("pod names must be unique")
             names.add(pod["name"])
-            if _image_id_digest(pod["imageID"]) != value["imageDigest"]:
+            if _image_id_digest(pod["imageID"]) not in runtime_image_digests(value):
                 raise ManifestError(
                     f"pod {pod['name']} imageID does not match approved imageDigest"
                 )
@@ -399,7 +554,10 @@ def validate(value: dict[str, Any], finalized: bool | None = None) -> dict[str, 
             raise ManifestError("runtime verification results require runtimeVerification proof")
         if sorted(platform_indices) != list(range(len(platform_indices))):
             raise ManifestError("image platform verification indices must be contiguous from zero")
-        if not platform_indices:
+        if value["schemaVersion"] == STAGING_IMMUTABLE_SCHEMA:
+            if len(platform_indices) != 2:
+                raise ManifestError("immutable staging requires both image platform checks")
+        elif not platform_indices:
             raise ManifestError("at least one image platform verification result is required")
     return value
 
@@ -742,8 +900,22 @@ def preflight(
         raise ManifestError(f"image reference must be {IMAGE_REF}")
     if chart_ref != CHART_REF:
         raise ManifestError(f"chart reference must be oci://{CHART_REF}")
-    image_digest, image_revisions = _image_evidence(oras, image_ref, value["imageTag"], runner)
-    chart_digest, chart_revision = _chart_evidence(oras, chart_ref, value["chartVersion"], runner)
+    if value["schemaVersion"] == STAGING_IMMUTABLE_SCHEMA:
+        module = _coordinates_module()
+
+        def read(command, limit):
+            return module.command([oras, *command[1:]], limit)
+
+        verify_immutable_staging_registry(value, read)
+        image_digest = value["imageDigest"]
+        image_revisions = [value["sourceRevision"]] * 2
+        chart_digest = value["chartDigest"]
+        chart_revision = value["sourceRevision"]
+    else:
+        image_digest, image_revisions = _image_evidence(oras, image_ref, value["imageTag"], runner)
+        chart_digest, chart_revision = _chart_evidence(
+            oras, chart_ref, value["chartVersion"], runner
+        )
     checks = (
         ("imageDigest", image_digest, value["imageDigest"]),
         ("chartDigest", chart_digest, value["chartDigest"]),
@@ -775,6 +947,13 @@ def chart_coordinate(value: dict[str, Any]) -> str:
     """Return the immutable Helm coordinate approved by a validated candidate."""
     validate(value, False)
     return f"oci://{CHART_REF}@{value['chartDigest']}"
+
+
+def runtime_image_digests(value: dict[str, Any]) -> set[str]:
+    allowed = {value["imageDigest"]}
+    if value["schemaVersion"] == STAGING_IMMUTABLE_SCHEMA:
+        allowed.update(item["digest"] for item in value["imagePlatforms"].values())
+    return allowed
 
 
 def _image_id_digest(image_id: str) -> str:
@@ -996,7 +1175,7 @@ def finalize(
             "details": "every running pod imageID matched approved image digest",
         },
     ]
-    if value["schemaVersion"] == 2:
+    if value["schemaVersion"] in {2, STAGING_IMMUTABLE_SCHEMA}:
         if helm_stored_values_result is None:
             raise ManifestError("schema-v2 finalization requires Helm stored-values verification")
         results.append(helm_stored_values_result)
@@ -1021,6 +1200,8 @@ def finalize(
         runtimeSourceRevisionMethod=RUNTIME_METHOD,
         verificationResults=results,
     )
+    if value["schemaVersion"] == STAGING_IMMUTABLE_SCHEMA:
+        result["rolloutBinding"] = invocation_description
     if runtime_verification is not None:
         result["runtimeVerification"] = runtime_verification
     return validate(result, True)
@@ -1179,6 +1360,8 @@ def staging_gate(candidate_value: dict[str, Any], evidence_value: dict[str, Any]
     """Validate finalized staging proof and return its recorded Helm revision."""
     validate(candidate_value, False)
     validate(evidence_value, True)
+    if evidence_value["schemaVersion"] == STAGING_IMMUTABLE_SCHEMA:
+        raise ManifestError("immutable staging rollout cannot be used as a promotion receipt")
     if candidate_value["environment"] != "prod" or evidence_value["environment"] != "staging":
         raise ManifestError("staging gate requires prod candidate and staging final evidence")
     coordinates = (
@@ -1255,6 +1438,12 @@ def main(argv: list[str] | None = None) -> int:
     make.add_argument("--provider", required=True)
     make.add_argument("--approved-at", required=True)
     make.add_argument("--approved-by", required=True)
+    immutable = sub.add_parser("immutable-staging-input")
+    immutable.add_argument("--coordinates", type=Path, required=True)
+    immutable.add_argument("--native-summary", type=Path, required=True)
+    immutable.add_argument("--approved-by", required=True)
+    select = sub.add_parser("immutable-staging-chart-version")
+    select.add_argument("--manifest", type=Path, required=True)
     check = sub.add_parser("validate")
     check.add_argument("--manifest", type=Path, required=True)
     check.add_argument("--final", action="store_const", const=True, default=None)
@@ -1320,6 +1509,23 @@ def main(argv: list[str] | None = None) -> int:
                 args.approved_by,
             )
             _write_new(args.output, result)
+        elif args.command == "immutable-staging-input":
+            module = _coordinates_module()
+            try:
+                pair = module.parse(module.input_bytes(args.coordinates), module.MAX_INPUT)
+                native = module.input_bytes(args.native_summary)
+            except (OSError, module.PreflightError) as exc:
+                raise ManifestError(
+                    "could not read valid staging coordinates and native evidence"
+                ) from exc
+            stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            sys.stdout.write(
+                _canonical(immutable_staging_candidate(pair, native, args.approved_by, stamp))
+            )
+        elif args.command == "immutable-staging-chart-version":
+            value = validate(_object(args.manifest), False)
+            if value["schemaVersion"] == STAGING_IMMUTABLE_SCHEMA:
+                print(value["chartVersion"])
         elif args.command == "validate":
             result = validate(_object(args.manifest), args.final)
             sys.stdout.write(_canonical(result))
@@ -1425,7 +1631,7 @@ def main(argv: list[str] | None = None) -> int:
 
             helm, helm_history, helm_binding = helm_snapshot()
             stored_values_result = None
-            if source["schemaVersion"] == 2:
+            if source["schemaVersion"] in {2, STAGING_IMMUTABLE_SCHEMA}:
                 stored_values = json.loads(
                     _run(
                         [
