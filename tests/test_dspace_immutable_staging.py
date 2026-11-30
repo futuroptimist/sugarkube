@@ -13,6 +13,7 @@ from test_dspace_staging_coordinates import SOURCE, Fixture, encode
 from test_release_manifest import helm_status, pod, runtime_proof, workloads
 
 from scripts import dspace_immutable_staging as staging_verify
+from scripts import dspace_manifest_rollback as rollback
 from scripts import dspace_release_manifest as manifest
 from scripts import dspace_staging_coordinates as staging
 
@@ -478,3 +479,18 @@ def test_reverify_script_entry_rejects_missing_rollout(tmp_path, monkeypatch):
     )
     with pytest.raises(SystemExit, match="2"):
         runpy.run_path(str(source), run_name="__main__")
+
+
+def test_manifest_rollback_rejects_immutable_target_before_external_commands(tmp_path, monkeypatch):
+    fixture = Staged(tmp_path)
+    rollout = fixture.rollout(monkeypatch)
+    args = SimpleNamespace(
+        manifest=tmp_path / "immutable-rollout.json",
+        evidence=tmp_path / "rollback-evidence.json",
+        verifier=tmp_path / "runtime-verifier",
+        environment="staging",
+    )
+    args.manifest.write_bytes(encode(rollout))
+    with pytest.raises(rollback.RollbackError, match="not a supported rollback target"):
+        rollback.rollback(args, runner=lambda _: pytest.fail("rollback must not run any command"))
+    assert not args.evidence.exists()

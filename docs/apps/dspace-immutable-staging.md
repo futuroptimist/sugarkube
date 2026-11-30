@@ -49,5 +49,7 @@ or authorize production. DSPACE owns release selection and final QA evidence.
    result for the live check.
 
 The historical manifest and production promotion path remain unchanged. An
-immutable staging rollout is not accepted directly by the existing production
-promotion gate.
+immutable staging rollout is not accepted by the existing production promotion
+gate or as a manifest rollback target. Keep a separate, previously approved
+rollback target. To return to an immutable pair, use the guarded staging deploy
+with that exact pair and collect its new rollout evidence.
