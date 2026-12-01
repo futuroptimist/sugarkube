@@ -316,7 +316,8 @@ jobs:
   build:
     # Only run the expensive image build when manually dispatched
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    # Noble still provides qemu-user-static; newer runners expose only virtual providers.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: write
