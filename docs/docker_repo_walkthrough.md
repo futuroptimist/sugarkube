@@ -821,7 +821,7 @@ docker run --rm \
   docker compose build --progress=plain
   ```
 - If a deployment fails repeatedly, record it under
-  [`outages/`](../outages/README.md) using
+  [`outages/`](outage_catalog.md) using
   [`outages/schema.json`](../outages/schema.json). Example:
   ```json
   {

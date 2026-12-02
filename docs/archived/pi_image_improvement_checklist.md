@@ -1,5 +1,9 @@
 # Pi Image UX & Automation Improvement Checklist
 
+**Historical record.** Its release-scheduling claims do not describe the current workflow.
+For current options, see the [Pi image quickstart](../pi_image_quickstart.md);
+the [signed release publisher](../../.github/workflows/pi-image-release.yml) is manual.
+
 The `pi_carrier` cluster should feel "plug in and go." This checklist combines all ideas into a cohesive roadmap for reducing manual work so anyone can confidently boot a Pi, clone the SD card to SSD, and land in a healthy k3s cluster with **token.place** and **dspace** running.
 
 ---

@@ -169,7 +169,7 @@ needs customization or when debugging an unfamiliar scenario.
   carrier assembly order, and tips on KVM or power distribution.
 - Review [`pi_cluster_carrier.md`](./pi_cluster_carrier.md) for mechanical drawings and mounting
   hardware callouts.
-- Confirm wiring against the annotated photos in [`hardware/README.md`](../hardware/README.md) and
+- Confirm wiring against the annotated photos in [`hardware/README.md`](hardware/index.md) and
   the printable [Pi Carrier Field Guide](./pi_carrier_field_guide.md#hardware-overview).
 
 ### Image lifecycle & automation

@@ -1,5 +1,8 @@
 # mDNS Discovery Fixes Summary
 
+**Historical record (November 2025).** Branches, commands, test paths and exercise results below are historical. For current instructions, see [cluster setup](../raspi_cluster_setup.md) and [mDNS troubleshooting](../mdns_troubleshooting.md).
+
+
 **Date:** 2025-11-15  
 **Branch:** copilot/setup-k3s-cluster  
 **Status:** ✅ Complete - Ready for Testing

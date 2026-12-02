@@ -100,12 +100,8 @@ and transcript there so reviewers can trace each action.
    Record the SSH fingerprint in `notes/README.md`.
 
 5. Capture solar telemetry at first boot. If your charge controller exposes USB or serial data,
-   log it with a command such as:
-
-   ```bash
-   ssh pi@192.0.2.10 'sudo /opt/sugarkube/scripts/charge_controller_status.sh' \
-     | tee logs/charge-controller-first-boot.txt
-   ```
+   use its supported tool and log the readings in `logs/charge-controller-first-boot.txt`.
+   Sugarkube does not bundle a generic charge-controller status script.
 
    If no digital interface exists, photograph the controller display and store the image under
    `media/` with annotated wattage and voltage readings.

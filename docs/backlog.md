@@ -1,6 +1,6 @@
 # Sugarkube Backlog
 
-The comprehensive Pi image improvement checklist now lives in [`docs/archived/pi_image_improvement_checklist.md`](./archived/pi_image_improvement_checklist.md).
+The historical Pi image improvement checklist is archived in [`docs/archived/pi_image_improvement_checklist.md`](./archived/pi_image_improvement_checklist.md).
 This backlog captures the remaining high-effort work that still requires dedicated time, specialized
 hardware, or multimedia production. Each section is written so it can be linked directly from a
 GitHub issue when we are ready to tackle that initiative.

@@ -167,6 +167,10 @@ the discovery workflow end-to-end.
 
 ## Understanding avahi-browse Flags
 
+For a quick view of an established node's cached advertisements, use cache-only
+mode. Use a live query for a newly booted or joining node: an empty cache alone
+does not diagnose a multicast failure.
+
 ### `--terminate` (cache-only mode)
 
 **What it does:** Exit immediately after dumping cached mDNS entries, without waiting for network responses.

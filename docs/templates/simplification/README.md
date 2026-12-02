@@ -1,7 +1,7 @@
 # Simplification Templates
 
 These templates accelerate the workstreams highlighted in
-[simplification_suggestions.md](../../simplification_suggestions.md). Copy a
+[simplification_suggestions.md](../../../simplification_suggestions.md). Copy a
 file, replace the placeholder callouts, and link the resulting artifact from the
 relevant proposal, retro, or documentation PR.
 
