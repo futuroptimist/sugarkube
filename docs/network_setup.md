@@ -7,7 +7,12 @@ personas:
 # Network Setup
 
 This guide explains how to connect your Pi cluster to a home network.
-It assumes you are using Raspberry Pi 5 boards in a small k3s setup.
+It assumes you are using Raspberry Pi 5 boards.
+
+For Sugarkube's supported bring-up commands, start with the
+[three-server wired DHCP and mDNS quickstart](raspi_cluster_setup.md#happy-path-3-server-ha-cluster-in-two-runs).
+The Wi-Fi guidance below is optional. The standalone K3s walkthrough on this page is
+a different topology: one server plus agents, not three HA servers.
 
 ## Preconfigure WiFi
 
@@ -30,7 +35,7 @@ It assumes you are using Raspberry Pi 5 boards in a small k3s setup.
 7. After logging in, update packages so each Pi starts with the latest fixes:
    `sudo apt update && sudo apt full-upgrade -y`
 8. Reboot to ensure kernel updates apply before moving on: `sudo reboot`.
-9. Reserve each Pi's MAC address in your router's DHCP table so its IP stays
+9. Optionally, for a network that intentionally uses address reservations, reserve each Pi's MAC address in your router's DHCP table so its IP stays
    consistent even if mDNS stops working. On each board, run
    `ip link show eth0` (or `ip link show wlan0` for WiFi) and note the
    `link/ether` value.
@@ -52,6 +57,10 @@ A gigabit Ethernet switch keeps the cluster stable. If the switch offers
 PoE+ (802.3at) you can power the Pis with PoE HATs; otherwise use USB‑C supplies.
 
 ## Join the cluster
+
+This section is a manual K3s example, not the Sugarkube three-server path. The
+built-in Sugarkube image may export additional boot-volume files; a vanilla K3s
+installation alone does not produce those project-specific exports.
 
 Boot the control-plane Pi first. Once it appears on your router's client list,
 update the OS, disable swap, and install `k3s` on that node as root:
