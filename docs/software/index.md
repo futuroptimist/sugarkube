@@ -60,5 +60,5 @@ and supporting services stay healthy.
   aligned with helper scripts.
 - [prompts/codex/tests.md](../prompts/codex/tests.md) — expectations for growing
   test coverage.
-- [simplification_suggestions.md](../simplification_suggestions.md) — backlog of
+- [simplification_suggestions.md](../../simplification_suggestions.md) — backlog of
   DX improvements and persona-aware initiatives.

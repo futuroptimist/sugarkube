@@ -164,3 +164,7 @@ just cf-tunnel-debug
 
 See [application workload inventory](workload-inventory.md) for supported chart
 layouts and the offline render checks.
+
+
+Do not carry one-off Helm `--set env.XDG_*=/tmp` overrides forward from the initial
+staging incident. Use the reviewed chart defaults and environment-specific overlays.
