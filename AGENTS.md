@@ -23,6 +23,16 @@ The name **sugarkube** has two meanings:
   `linkchecker --no-warnings README.md docs/` to validate docs. This covers guides
   such as `docs/network_setup.md`.
 
+## Cluster bootstrap and recovery docs
+- For changes to `just up` or discovery, start with the
+  [three-server quickstart](docs/raspi_cluster_setup.md) and
+  [network reference](docs/network_setup.md). Keep the normal operator path short and
+  stable; do not add a public recipe just to expose an implementation helper.
+- For address changes, cross-check [DHCP recovery](docs/ethernet-dhcp-recovery.md),
+  [staged cold recovery](docs/ethernet-staged-recovery.md), and
+  [running-server reboot handoff](docs/ethernet-running-reboot-handoff.md).
+  Distinguish automatic local address refresh, optional enrollment, and live qualification.
+
 ## CAD Agent
 - **When:** `.scad` files change
 - **Does:**

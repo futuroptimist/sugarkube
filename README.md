@@ -29,7 +29,9 @@ structure's living canopy.
 
 ## Quick start: 3-node HA k3s cluster
 
-New to sugarkube? Start with the 3-node HA happy path and follow it end-to-end:
+New to sugarkube? Start with the wired DHCP and mDNS 3-node HA happy path.
+Set the three-server topology explicitly as shown in the guide; bare `just up` still
+defaults to one server.
 
 - **[Happy path: 3-server HA cluster in two runs](docs/raspi_cluster_setup.md#happy-path-3-server-ha-cluster-in-two-runs)**
   — download the latest Pi image, flash, clone to SSD, bring up dev/staging/prod, and verify the

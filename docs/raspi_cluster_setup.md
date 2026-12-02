@@ -18,6 +18,23 @@ personas:
 
 ## Happy path: 3-server HA cluster in two runs
 
+Use three freshly provisioned Pis with unique hostnames on the same wired LAN. The LAN
+must carry mDNS multicast and supply IPv4 over DHCP; static addresses and reservations
+are not required for discovery. Keep this procedure separate from any existing cluster
+migration or recovery.
+
+Bare `just up` deliberately still defaults to one server. For three servers, use the explicit
+setting below; `just ha3` is an existing shorthand for that same flow. For a dedicated
+single-node environment such as a preview Pi, use the same entry point with
+`SUGARKUBE_SERVERS=1` and the intended environment configuration. One Pi is not HA,
+regardless of replica count.
+
+This guide covers cluster formation, not unconditional recovery after IP changes. Automatic
+local address refresh does not repair etcd peer membership. See the
+[DHCP recovery guide](ethernet-dhcp-recovery.md) and
+[opt-in staged recovery design](ethernet-staged-recovery.md) for the limits. Bootstrapping
+from local artifacts without internet access is not part of this path.
+
 This is the single, end-to-end setup sequence. It favors the quickest path and links to deeper
 docs when needed. Run the bring-up command **twice per node** (first pass applies system tweaks
 and reboots, second pass bootstraps or joins k3s).
@@ -362,7 +379,7 @@ just up dev              # 2nd run bootstraps or joins k3s
 > so you can rerun the HA flow without re-exporting variables.
 
 - **Why twice?** The first invocation runs `scripts/check_memory_cgroup.sh`, which edits the bootline if needed and triggers an automatic reboot. No manual editing of `/boot/cmdline.txt` is required—even on Raspberry Pi 5 hardware.
-- **HA by default.** Exporting `SUGARKUBE_SERVERS=3` before each run tells `just up` to form an embedded-etcd quorum. Keep it at an odd number (3, 5, …) for resilient control planes.
+- **Explicit three-server topology.** Exporting `SUGARKUBE_SERVERS=3` before each run tells `just up` to form an embedded-etcd quorum. Keep it at an odd number (3, 5, …) for resilient control planes.
 
 ### First control-plane node (e.g., `sugarkube0`)
 

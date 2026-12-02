@@ -97,7 +97,8 @@ Follow this series to build and operate a production-ready k3s cluster on Raspbe
 Pi hardware:
 
 1. [raspi_cluster_setup.md](raspi_cluster_setup.md) — Quick-start guide for imaging, booting, and
-   standing up the 3-node HA k3s cluster with the `just ha3 env=dev` happy path. Start here.
+   standing up the 3-node HA k3s cluster over wired DHCP and mDNS with an explicit three-server
+   setting. Start here.
 2. [raspi_cluster_operations.md](raspi_cluster_operations.md) — Day-two operations including Helm,
    Traefik ingress verification, workload management (token.place, dspace), and Flux GitOps
    integration.
