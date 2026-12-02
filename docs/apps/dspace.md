@@ -9,22 +9,20 @@ Use this page's [chart publication procedure](#confirmpublish-oci-chart),
 for acceptance criteria. The generic `just app-*` recipes below are implemented and preferred;
 `dspace-oci-*` recipes are compatibility shims with the same guarded requirements.
 The [upstream release runbook](https://github.com/democratizedspace/dspace/blob/main/docs/ops/sugarkube-release.md)
-is being reconciled by [DSPACE #4880](https://github.com/democratizedspace/dspace/pull/4880).
-Until that companion lands, its `main` version still contains obsolete tag-only deployment and
-rollback commands. Use the guarded examples here instead; the companion link is review context,
-not a prerequisite merge or authorization to operate.
+owns release selection and final QA. For the v3.1.0 immutable candidate, use the
+[guarded immutable staging procedure](dspace-immutable-staging.md) with the exact reviewed
+source, image and chart digests. Its read-only preflight is not a staging deploy or approval.
+Generic examples below are not a substitute for that candidate-specific path.
 
-DSPACE source metadata names application `3.1.0` and chart `3.1.3`. Chart `3.1.3` is already
-published at the source and OCI digest recorded in the [hotfix provenance section](#exact-v302-hotfix-identity-contract).
-It is an occupied immutable coordinate, not an available provisional publication slot.
-Reconcile that existing artifact with the approved candidate and manifest contract, or obtain
-separate approval for an unused chart version. In particular, an older chart source cannot satisfy
-the ordinary same-source full-release contract for a newer application commit. Never republish
-`3.1.3` or silently select a replacement. Source metadata is not proof of the deployed release;
-candidate selection and live sign-offs remain separate.
+The chart `3.1.3` coordinate described in the
+[hotfix provenance section](#exact-v302-hotfix-identity-contract) is occupied and
+must not be republished. Chart `3.1.4` is the newer candidate coordinate; resolve it
+from the reviewed upstream artifact evidence, not from a local default pin. Neither
+a published chart nor a source pin establishes what is deployed. Inspect the target
+cluster and obtain the applicable approvals separately.
 The existing semantic `v3.1.0` image coordinate is occupied; follow the upstream
 [source/artifact reconciliation](https://github.com/democratizedspace/dspace/blob/main/docs/releases.md#application-versions-and-chart-versions)
-and stop pending a release-owner decision. Do not overwrite artifacts, fabricate a release
+for publishing decisions. It does not block the immutable staging route. Do not overwrite artifacts, fabricate a release
 manifest, reuse historical evidence as a new approval, or weaken publication guards.
 
 The current candidate requires fresh-user default provider `token-place`, model

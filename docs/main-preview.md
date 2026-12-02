@@ -24,14 +24,16 @@ explicitly and protect the active and previous good artifacts from expiry.
 
 ## Use one policy with two deployment paths
 
-1. **Portfolio first:** use a separate static hosting project, with a proposed
-   host of `preview.danielsmith.io`. GitHub Actions uploads the tested static
-   bundle; no Sugarkube credentials or capacity are needed. Exercise the 3D
-   scene on mobile and deep links such as `/studio`. Use a checked-in fixture
-   or disable the GitHub metrics enhancement rather than borrowing the live
-   sidecar or its origin. This is not a test of Helm, ingress, or the sidecar.
-   See the [portfolio runbook](apps/danielsmith.md) and
-   [Cloudflare Pages CI deployment guide](https://developers.cloudflare.com/pages/how-to/use-direct-upload-with-continuous-integration/).
+1. **Portfolio first:** use a separate Raspberry Pi with one K3s server. Bootstrap it
+   through the regular `just up` flow with `SUGARKUBE_SERVERS=1` and the intended
+   preview configuration. This is the chosen pilot design, not a deployed route or
+   a ready-to-run command. Serve the tested static bundle at `preview.danielsmith.io`
+   and verify it from a signed-out browser, including the 3D scene on mobile and
+   deep links such as `/studio`. Use a checked-in fixture or disable the GitHub metrics
+   enhancement rather than borrowing the live sidecar or its origin.
+   Multiple app replicas may help during rolling updates, but are optional and do not
+   make one Pi hardware- or control-plane-HA. A Pi outage may take preview offline.
+   Keep staging and production unchanged. See the [portfolio runbook](apps/danielsmith.md).
 2. **Container apps:** use protected Git desired state reconciled from inside
    a dedicated nonproduction cluster or an explicitly qualified preview slice.
    [Flux](https://fluxcd.io/flux/concepts/) is a candidate, not installed by
