@@ -954,7 +954,9 @@ EOSH
   replace_mirror_placeholders stage0/00-configure-apt/00-run-00-pre.sh
   chmod +x stage0/00-configure-apt/00-run-00-pre.sh
 
-  cat > stage0/00-configure-apt/01-run.sh <<'EOSH'
+  # pi-gen runs NN-run.sh on the build host, but feeds NN-run-chroot.sh
+  # to on_chroot. APT paths and commands below must target the image.
+  cat > stage0/00-configure-apt/01-run-chroot.sh <<'EOSH'
 #!/usr/bin/env bash
 set -euo pipefail
 shopt -s nullglob
@@ -983,11 +985,11 @@ done
 echo "All apt mirror attempts failed" >&2
 exit 1
 EOSH
-  replace_mirror_placeholders stage0/00-configure-apt/01-run.sh
-  chmod +x stage0/00-configure-apt/01-run.sh
+  replace_mirror_placeholders stage0/00-configure-apt/01-run-chroot.sh
+  chmod +x stage0/00-configure-apt/01-run-chroot.sh
 
   mkdir -p stage2/00-configure-apt
-  cat > stage2/00-configure-apt/01-run.sh <<'EOSH'
+  cat > stage2/00-configure-apt/01-run-chroot.sh <<'EOSH'
 #!/usr/bin/env bash
 set -euo pipefail
 shopt -s nullglob
@@ -1010,8 +1012,8 @@ for m in "${try_mirrors[@]}"; do
   fi
 done
 EOSH
-  replace_mirror_placeholders stage2/00-configure-apt/01-run.sh
-  chmod +x stage2/00-configure-apt/01-run.sh
+  replace_mirror_placeholders stage2/00-configure-apt/01-run-chroot.sh
+  chmod +x stage2/00-configure-apt/01-run-chroot.sh
 
   cat > stage2/00-configure-apt/00-run-00-pre.sh <<'EOSH'
 #!/usr/bin/env bash
@@ -1031,7 +1033,7 @@ EOSH
   chmod +x stage2/00-configure-apt/00-run-00-pre.sh
 
   mkdir -p export-image/02-set-sources
-  cat > export-image/02-set-sources/02-run.sh <<'EOSH'
+  cat > export-image/02-set-sources/02-run-chroot.sh <<'EOSH'
 #!/usr/bin/env bash
 set -euo pipefail
 shopt -s nullglob
@@ -1053,8 +1055,8 @@ for m in "${try_mirrors[@]}"; do
   fi
 done
 EOSH
-  replace_mirror_placeholders export-image/02-set-sources/02-run.sh
-  chmod +x export-image/02-set-sources/02-run.sh
+  replace_mirror_placeholders export-image/02-set-sources/02-run-chroot.sh
+  chmod +x export-image/02-set-sources/02-run-chroot.sh
 else
   echo "Skipping apt mirror rewrites"
 fi

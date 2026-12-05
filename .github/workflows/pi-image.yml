@@ -289,6 +289,9 @@ jobs:
       - name: Run pi-gen cache key e2e test
         run: bash tests/compute_pi_gen_cache_key_e2e.sh
 
+      - name: Verify pi-gen APT hooks target the image
+        run: python3 tests/pi_gen_apt_hook_scope_test.py
+
       - name: Run verify just logs test
         run: bash tests/verify_just_in_logs_test.sh
 
