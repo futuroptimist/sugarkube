@@ -4,6 +4,7 @@ import base64
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -1814,8 +1815,10 @@ def test_resolver_preparation_refuses_existing_enrollment_before_any_proof(
             if existing.startswith("v")
             else "invalid but must not be replaced"
         )
-    before = path.lstat()
+        os.utime(path, ns=(0, path.stat().st_mtime_ns))
     original = path.read_bytes() if path.is_file() else None
+    # The fixture read may update atime; snapshot only the operation under test.
+    before = path.lstat()
     monkeypatch.setattr(MODULE, "ENROLLMENT", path)
 
     def unexpected(*args, **kwargs):
