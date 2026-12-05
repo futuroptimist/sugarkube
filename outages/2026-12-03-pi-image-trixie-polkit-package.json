@@ -1,0 +1,13 @@
+{
+  "id": "2026-12-03-pi-image-trixie-polkit-package",
+  "date": "2026-12-03",
+  "component": "pi-image artifact build",
+  "rootCause": "After host QEMU setup passed, the ARM64 pi-gen build reached stage 2 with Trixie sources. Sugarkube's injected package list still requested policykit-1, a transitional package that Trixie no longer publishes.",
+  "resolution": "List polkitd and pkexec directly, preserving the two packages that the Bookworm transition package depended on. Verify the fix with a fresh artifact-only build on the patched commit.",
+  "references": [
+    "scripts/build_pi_image.sh",
+    "https://packages.debian.org/bookworm/policykit-1",
+    "https://github.com/futuroptimist/sugarkube/actions/runs/47059089328/job/144089749720",
+    "PR: #2944"
+  ]
+}

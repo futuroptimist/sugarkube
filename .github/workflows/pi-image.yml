@@ -289,6 +289,9 @@ jobs:
       - name: Run pi-gen cache key e2e test
         run: bash tests/compute_pi_gen_cache_key_e2e.sh
 
+      - name: Verify pi-gen APT hooks target the image
+        run: python3 tests/pi_gen_apt_hook_scope_test.py
+
       - name: Run verify just logs test
         run: bash tests/verify_just_in_logs_test.sh
 
@@ -323,6 +326,8 @@ jobs:
       actions: write
     env:
       ARM64: 1
+      # The builder is separate from the Raspberry Pi OS target.
+      PI_GEN_BASE_IMAGE: debian:bookworm
       DEBIAN_FRONTEND: noninteractive
       BUILD_TIMEOUT: 7200
       CLONE_SUGARKUBE: ${{ github.event.inputs.clone_sugarkube }}
@@ -359,7 +364,9 @@ jobs:
             -o Acquire::http::Timeout=30 \
             -o Acquire::https::Timeout=30 \
             install -y --no-install-recommends \
-            quilt qemu-user-static debootstrap libarchive-tools arch-test xz-utils
+            quilt qemu-user qemu-user-static debootstrap libarchive-tools arch-test xz-utils
+          # pi-gen checks the unsuffixed emulator on the host, outside Docker.
+          sudo qemu-aarch64 --version
 
       - name: Clean up apt cache and temp files
         run: |
@@ -373,7 +380,7 @@ jobs:
           PI_GEN_REMOTE: https://github.com/RPi-Distro/pi-gen.git
         run: |
           key=$(bash scripts/compute_pi_gen_cache_key.sh "${PI_GEN_BRANCH}" "${PI_GEN_REMOTE}")
-          echo "key=${key}" >> "$GITHUB_OUTPUT"
+          echo "key=${key}-builder-${PI_GEN_BASE_IMAGE#*:}" >> "$GITHUB_OUTPUT"
 
       - name: Restore pi-gen Docker image
         id: cache-pigen
@@ -391,7 +398,7 @@ jobs:
         run: |
           git clone --depth=1 --branch bookworm https://github.com/RPi-Distro/pi-gen.git ~/pi-gen
           cd ~/pi-gen
-          docker build -t pi-gen:latest .
+          docker build --build-arg BASE_IMAGE="$PI_GEN_BASE_IMAGE" -t pi-gen:latest .
 
       - name: Verify pi-gen Docker image
         run: |

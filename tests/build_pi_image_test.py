@@ -932,16 +932,20 @@ def test_configurable_mirror_failover(tmp_path):
     assert "https://primary.example.invalid/raspbian" in rewrite_script
     assert "https://secondary.example.invalid/raspbian" in rewrite_script
 
-    stage0_retry = (work_dir / "pi-gen" / "stage0" / "00-configure-apt" / "01-run.sh").read_text()
+    stage0_retry = (
+        work_dir / "pi-gen" / "stage0" / "00-configure-apt" / "01-run-chroot.sh"
+    ).read_text()
     assert "https://primary.example.invalid/raspbian" in stage0_retry
     assert "https://secondary.example.invalid/raspbian" in stage0_retry
     assert "try_mirrors=" in stage0_retry
 
-    stage2_retry = (work_dir / "pi-gen" / "stage2" / "00-configure-apt" / "01-run.sh").read_text()
+    stage2_retry = (
+        work_dir / "pi-gen" / "stage2" / "00-configure-apt" / "01-run-chroot.sh"
+    ).read_text()
     assert "https://secondary.example.invalid/raspbian" in stage2_retry
 
     export_retry = (
-        work_dir / "pi-gen" / "export-image" / "02-set-sources" / "02-run.sh"
+        work_dir / "pi-gen" / "export-image" / "02-set-sources" / "02-run-chroot.sh"
     ).read_text()
     assert "https://secondary.example.invalid/raspbian" in export_retry
 

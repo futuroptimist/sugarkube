@@ -1,0 +1,12 @@
+{
+  "id": "2026-12-05-pi-image-apt-hook-scope",
+  "date": "2026-12-05",
+  "component": "pi-image artifact build",
+  "rootCause": "Sugarkube generated an APT upgrade hook with a pi-gen host script name. The stage 0 hook used the Ubuntu runner's package sources, and the Firefox transition package failed to install its Snap dependencies. The build stopped before stage 2.",
+  "resolution": "Use pi-gen chroot hook names for the stage 0, stage 2, and export APT commands. Test the generated hook layout and verify the fix with a fresh artifact-only build.",
+  "references": [
+    "scripts/build_pi_image.sh",
+    "https://github.com/futuroptimist/sugarkube/actions/runs/47483708939/job/145560348711",
+    "PR: #2944"
+  ]
+}
