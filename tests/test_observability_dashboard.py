@@ -142,8 +142,14 @@ def test_generator_check_and_outputs_are_deterministic(dashboards):
     )
     assert result.returncode == 0, result.stderr
     staging, prod = dashboards
+    staging_with_normalized_pin = copy.deepcopy(staging)
+    panel(staging_with_normalized_pin, "Image-pin agreement")["targets"][0]["expr"] = panel(
+        prod, "Image-pin agreement"
+    )["targets"][0]["expr"]
     staging_panels = (
-        json.dumps(staging["panels"])
+        json.dumps(staging_with_normalized_pin["panels"])
+        .replace(generator.PROFILES["staging"]["DSPACE_STAGING_EVIDENCE"], "EVIDENCE_LINK")
+        .replace("Staging observability projection", "EVIDENCE_LABEL")
         .replace('provider=\\"tokenplace\\"', 'provider=\\"PRIMARY\\"')
         .replace(
             '\\"sugarkube-int\\", \\"cluster\\", \\"^$\\"', '\\"CLUSTER\\", \\"cluster\\", \\"^$\\"'
@@ -151,6 +157,8 @@ def test_generator_check_and_outputs_are_deterministic(dashboards):
     )
     prod_panels = (
         json.dumps(prod["panels"])
+        .replace(generator.PROFILES["prod"]["DSPACE_STAGING_EVIDENCE"], "EVIDENCE_LINK")
+        .replace("Finalized staging evidence", "EVIDENCE_LABEL")
         .replace('provider=\\"openai\\"', 'provider=\\"PRIMARY\\"')
         .replace(
             '\\"sugarkube-prod\\", \\"cluster\\", \\"^$\\"',
@@ -1058,12 +1066,86 @@ def test_daniel_cache_added_panels_fill_existing_grid_slot(dashboards):
 
 
 def test_finalized_staging_evidence_link_is_current(dashboards):
-    expected = "deployment-evidence/dspace/staging/main-22f506e-20260817T094911Z.json"
-    stale = "deployment-evidence/dspace/staging/main-018687f-20260805T035722Z.json"
+    expected = {
+        "sugarkube-staging-observability": "platform/observability/evidence/dspace-staging-r36.json",
+        "sugarkube-prod-observability": "deployment-evidence/dspace/staging/main-22f506e-20260817T094911Z.json",
+    }
     for document in dashboards:
         rendered = json.dumps(document)
-        assert expected in rendered
-        assert stale not in rendered
+        assert expected[document["uid"]] in rendered
+        assert "${DSPACE_STAGING_EVIDENCE}" not in rendered
+
+
+def test_staging_image_pin_agrees_with_approved_runtime_digests(tmp_path, dashboards):
+    promtool = shutil.which("promtool")
+    assert promtool is not None
+    staging, prod = dashboards
+    projection = json.loads(
+        (ROOT / "platform/observability/evidence/dspace-staging-r36.json").read_text()
+    )
+    repo = "ghcr.io/democratizedspace/dspace"
+    index = projection["imageDigest"]
+    arm64 = projection["imageArm64Digest"]
+    spec = f'{repo}:{projection["imageTag"]}@{index}'
+    assert "[Staging observability projection]" in json.dumps(staging)
+    assert "[Finalized staging evidence]" in json.dumps(prod)
+    expr = panel(staging, "Image-pin agreement")["targets"][0]["expr"].replace(
+        "$environment", "staging"
+    )
+    approved = (
+        'dspace_release_approved_info{application="dspace",environment="staging",'
+        f'image_spec="{spec}",image_digest="{index}",image_arm64_digest="{arm64}"}}'
+    )
+    live = [
+        'kube_pod_container_status_ready{namespace="dspace",pod="p",container="dspace"}',
+        'kube_pod_status_phase{namespace="dspace",pod="p",phase="Running"}',
+    ]
+
+    def observed(image_spec, image_id):
+        return (
+            'kube_pod_container_info{namespace="dspace",pod="p",container="dspace",'
+            f'image_spec="{image_spec}",image_id="{image_id}"}}'
+        )
+
+    cases = [
+        ("index", approved, observed(spec, f"{repo}@{index}"), 0),
+        ("arm64", approved, observed(spec, f"docker-pullable://{repo}@{arm64}"), 0),
+        ("bare_tag_rejected", approved, observed(spec.split("@")[0], f"{repo}@{index}"), 1),
+        ("other_digest_rejected", approved, observed(spec, f"{repo}@sha256:{'f' * 64}"), 1),
+        ("missing_pod_metadata", approved, None, 1),
+        (
+            "previous_approval_no_data",
+            'dspace_release_approved_info{environment="staging"}',
+            observed(spec, f"{repo}@{index}"),
+            None,
+        ),
+        ("no_approval_no_data", None, observed(spec, f"{repo}@{index}"), None),
+    ]
+    test_cases = []
+    for name, approval, container, expected in cases:
+        input_series = live + [line for line in (approval, container) if line]
+        test_cases.append(
+            {
+                "name": name,
+                "interval": "1m",
+                "input_series": [{"series": line, "values": "1x2"} for line in input_series],
+                "promql_expr_test": [
+                    {
+                        "expr": expr,
+                        "eval_time": "1m",
+                        "exp_samples": (
+                            [] if expected is None else [{"labels": "{}", "value": expected}]
+                        ),
+                    }
+                ],
+            }
+        )
+    fixture = tmp_path / "staging-image-pin-promql.yml"
+    fixture.write_text(json.dumps({"rule_files": [], "tests": test_cases}), encoding="utf-8")
+    completed = subprocess.run(
+        [promtool, "test", "rules", str(fixture)], text=True, capture_output=True, check=False
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
 def test_generator_write_check_and_stale_exit_paths(tmp_path, monkeypatch, capsys):

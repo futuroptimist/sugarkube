@@ -5,11 +5,14 @@ For [issue #2329](https://github.com/futuroptimist/sugarkube/issues/2329),
 version-controlled staging rules, PagerDuty route, dashboard section, bounded synthetic consumer,
 tests, and runbooks. [DSPACE PR #4806](https://github.com/democratizedspace/dspace/pull/4806)
 added the result-file producer contract at runner revision
-`92dad0cba4414aa111fd78bf03607c0aacc4043e`. The complete path is deployed and live-proven in
-staging as recorded below. Production labels are part of the contract tests, but production
-observability installation, live testing, and all production mutation remain unsupported and
-unclaimed. The approved staging coordinate is derived from
-[`main-22f506e-20260817T094911Z.json`](../deployment-evidence/dspace/staging/main-22f506e-20260817T094911Z.json);
+`92dad0cba4414aa111fd78bf03607c0aacc4043e`. The earlier end-to-end staging drill is recorded below and does not qualify a later build.
+The approved staging release is DSPACE `3.1.0`, chart `3.1.5`, Helm revision 36.
+The [allowlisted staging observability projection](../platform/observability/evidence/dspace-staging-r36.json)
+links the reviewed rollout evidence in [DSPACE #4951](https://github.com/democratizedspace/dspace/pull/4951).
+This projection is not a deployment input or production authorization. The installed
+synthetic still targets the earlier build; fixing the release-integrity rules alone
+does not clear the synthetic alarm or qualify the release. Production monitoring
+installation, live testing, and mutation remain unsupported by this change;
 the production contract is checked against
 [`main-1a31a56-20260801T093443Z.json`](../deployment-evidence/dspace/prod/main-1a31a56-20260801T093443Z.json).
 Semantic tags are descriptive only and are never deployment identity.
@@ -30,7 +33,8 @@ serving replica; do not delete unrelated workloads.
 
 ### DspaceDeploymentImagePinMismatch
 
-This compares active container `image_id` values with the approved digest. A mismatch here is
+The Deployment image spec must pin the approved OCI index. The active container
+`image_id` may report that index or its verified ARM64 platform manifest. A mismatch is
 Deployment/pod-image drift. A matching digest with a wrong `dspace_build_info` revision is runtime
 identity drift instead; quarantine that artifact and investigate provenance.
 
@@ -150,6 +154,8 @@ fi
 ```
 
 ## Staging post-merge drills
+
+The examples and recorded outcomes in this section refer to the historical August 17 release, not Helm revision 36.
 
 Do **not** run these commands as part of repository validation and do not change DSPACE. An operator
 may repeat this copy-pasteable drill with the repository-standard `sugar-staging` context. The

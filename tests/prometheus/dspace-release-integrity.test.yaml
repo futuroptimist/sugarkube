@@ -5,7 +5,7 @@ tests:
 - name: approved_serving_revision_no_release_alerts
   interval: 1m
   input_series:
-  - series: dspace_build_info{namespace="dspace",pod="new",environment="staging",revision="22f506e07e0b5abfd0cf756e9c5827c0458fb4b2"}
+  - series: dspace_build_info{namespace="dspace",pod="new",environment="staging",revision="67c3b44656813fc44c082b6d636f71b1340be041"}
     values: 1x20
   - series: kube_pod_container_status_ready{namespace="dspace",pod="new",container="dspace"}
     values: 1x20
@@ -21,7 +21,7 @@ tests:
 - name: wrong_runtime_identity
   interval: 1m
   input_series:
-  - series: dspace_build_info{namespace="dspace",pod="bad",environment="staging",revision="ffffffffffffffffffffffffffffffffffffffff"}
+  - series: dspace_build_info{namespace="dspace",pod="bad",environment="staging",revision="22f506e07e0b5abfd0cf756e9c5827c0458fb4b2"}
     values: 1x20
   - series: kube_pod_container_status_ready{namespace="dspace",pod="bad",container="dspace"}
     values: 1x20
@@ -36,12 +36,12 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
-        revision: ffffffffffffffffffffffffffffffffffffffff
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
+        revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
       exp_annotations:
         summary: DSPACE runtime revision differs from the approved release
-        description: Runtime revision ffffffffffffffffffffffffffffffffffffffff is not approved; reconcile the immutable release coordinates.
-        current_revision: ffffffffffffffffffffffffffffffffffffffff
+        description: Runtime revision 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2 is not approved; reconcile the immutable release coordinates.
+        current_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
         remediation: Roll back or redeploy the finalized evidence coordinates, then verify every pod identity.
         runbook_url: https://github.com/futuroptimist/sugarkube/blob/main/docs/observability-dspace-release-integrity.md#dspacebuildrevisionmismatch
 - name: missing_runtime_identity
@@ -60,7 +60,7 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
         namespace: dspace
         pod: missing
         container: dspace
@@ -74,7 +74,7 @@ tests:
 - name: approved_and_missing_runtime_identity_are_evaluated_per_pod
   interval: 1m
   input_series:
-  - series: dspace_build_info{namespace="dspace",pod="approved",environment="staging",revision="22f506e07e0b5abfd0cf756e9c5827c0458fb4b2"}
+  - series: dspace_build_info{namespace="dspace",pod="approved",environment="staging",revision="67c3b44656813fc44c082b6d636f71b1340be041"}
     values: 1x20
   - series: kube_pod_container_status_ready{namespace="dspace",pod="approved",container="dspace"}
     values: 1x20
@@ -93,7 +93,7 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
         namespace: dspace
         pod: missing
         container: dspace
@@ -107,7 +107,7 @@ tests:
 - name: approved_and_non_serving_missing_identity_remain_quiet
   interval: 1m
   input_series:
-  - series: dspace_build_info{namespace="dspace",pod="approved",environment="staging",revision="22f506e07e0b5abfd0cf756e9c5827c0458fb4b2"}
+  - series: dspace_build_info{namespace="dspace",pod="approved",environment="staging",revision="67c3b44656813fc44c082b6d636f71b1340be041"}
     values: 1x20
   - series: kube_pod_container_status_ready{namespace="dspace",pod="approved",container="dspace"}
     values: 1x20
@@ -126,7 +126,7 @@ tests:
 - name: two_active_serving_revisions
   interval: 1m
   input_series:
-  - series: dspace_build_info{namespace="dspace",pod="one",environment="staging",revision="22f506e07e0b5abfd0cf756e9c5827c0458fb4b2"}
+  - series: dspace_build_info{namespace="dspace",pod="one",environment="staging",revision="67c3b44656813fc44c082b6d636f71b1340be041"}
     values: 1x20
   - series: kube_pod_container_status_ready{namespace="dspace",pod="one",container="dspace"}
     values: 1x20
@@ -147,7 +147,7 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
       exp_annotations:
         summary: DSPACE replicas report mixed build revisions
         description: More than one active revision persisted beyond the rollout settling window.
@@ -157,7 +157,7 @@ tests:
 - name: non_serving_historical_revisions_are_ignored
   interval: 1m
   input_series:
-  - series: dspace_build_info{namespace="dspace",pod="new",environment="staging",revision="22f506e07e0b5abfd0cf756e9c5827c0458fb4b2"}
+  - series: dspace_build_info{namespace="dspace",pod="new",environment="staging",revision="67c3b44656813fc44c082b6d636f71b1340be041"}
     values: 1x20
   - series: kube_pod_container_status_ready{namespace="dspace",pod="new",container="dspace"}
     values: 1x20
@@ -193,7 +193,7 @@ tests:
 - name: canonical_image_id_is_accepted
   interval: 1m
   input_series:
-  - series: kube_pod_container_info{namespace="dspace",pod="good",container="dspace",image_id="ghcr.io/democratizedspace/dspace@sha256:467890df969cc7938cb760f965fd8f90a8912b1dcb1f8425bc808216b7e1512b",image_spec="ghcr.io/democratizedspace/dspace:main-22f506e"}
+  - series: kube_pod_container_info{namespace="dspace",pod="good",container="dspace",image_id="ghcr.io/democratizedspace/dspace@sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2",image_spec="ghcr.io/democratizedspace/dspace:main-67c3b44@sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2"}
     values: 1x20
   - series: kube_pod_container_status_ready{namespace="dspace",pod="good",container="dspace"}
     values: 1x20
@@ -203,10 +203,10 @@ tests:
   - eval_time: 11m
     alertname: DspaceDeploymentImagePinMismatch
     exp_alerts: []
-- name: runtime_prefixed_image_id_is_accepted
+- name: runtime_prefixed_arm64_image_id_is_accepted
   interval: 1m
   input_series:
-  - series: kube_pod_container_info{namespace="dspace",pod="good",container="dspace",image_id="docker-pullable://ghcr.io/democratizedspace/dspace@sha256:467890df969cc7938cb760f965fd8f90a8912b1dcb1f8425bc808216b7e1512b",image_spec="ghcr.io/democratizedspace/dspace:main-22f506e"}
+  - series: kube_pod_container_info{namespace="dspace",pod="good",container="dspace",image_id="docker-pullable://ghcr.io/democratizedspace/dspace@sha256:8c839f3689785998d0e52b1bda82df134ac28840bd506d6c27818eb6b68d93fa",image_spec="ghcr.io/democratizedspace/dspace:main-67c3b44@sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2"}
     values: 1x20
   - series: kube_pod_container_status_ready{namespace="dspace",pod="good",container="dspace"}
     values: 1x20
@@ -219,7 +219,7 @@ tests:
 - name: wrong_image_spec
   interval: 1m
   input_series:
-  - series: kube_pod_container_info{namespace="dspace",pod="wrong_image_spec",container="dspace",image_id="ghcr.io/democratizedspace/dspace@sha256:467890df969cc7938cb760f965fd8f90a8912b1dcb1f8425bc808216b7e1512b",image_spec="ghcr.io/democratizedspace/dspace:latest"}
+  - series: kube_pod_container_info{namespace="dspace",pod="wrong_image_spec",container="dspace",image_id="ghcr.io/democratizedspace/dspace@sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2",image_spec="ghcr.io/democratizedspace/dspace:latest"}
     values: 1x20
   - series: kube_pod_container_status_ready{namespace="dspace",pod="wrong_image_spec",container="dspace"}
     values: 1x20
@@ -234,9 +234,9 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
         pod: wrong_image_spec
-        image_id: ghcr.io/democratizedspace/dspace@sha256:467890df969cc7938cb760f965fd8f90a8912b1dcb1f8425bc808216b7e1512b
+        image_id: ghcr.io/democratizedspace/dspace@sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2
         image_spec: ghcr.io/democratizedspace/dspace:latest
       exp_annotations:
         summary: DSPACE active pod image does not match the approved digest
@@ -247,7 +247,7 @@ tests:
 - name: wrong_image_digest
   interval: 1m
   input_series:
-  - series: kube_pod_container_info{namespace="dspace",pod="wrong_image_digest",container="dspace",image_id="ghcr.io/democratizedspace/dspace@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",image_spec="ghcr.io/democratizedspace/dspace:main-22f506e"}
+  - series: kube_pod_container_info{namespace="dspace",pod="wrong_image_digest",container="dspace",image_id="ghcr.io/democratizedspace/dspace@sha256:467890df969cc7938cb760f965fd8f90a8912b1dcb1f8425bc808216b7e1512b",image_spec="ghcr.io/democratizedspace/dspace:main-67c3b44@sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2"}
     values: 1x20
   - series: kube_pod_container_status_ready{namespace="dspace",pod="wrong_image_digest",container="dspace"}
     values: 1x20
@@ -262,10 +262,10 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
         pod: wrong_image_digest
-        image_id: ghcr.io/democratizedspace/dspace@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
-        image_spec: ghcr.io/democratizedspace/dspace:main-22f506e
+        image_id: ghcr.io/democratizedspace/dspace@sha256:467890df969cc7938cb760f965fd8f90a8912b1dcb1f8425bc808216b7e1512b
+        image_spec: ghcr.io/democratizedspace/dspace:main-67c3b44@sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2
       exp_annotations:
         summary: DSPACE active pod image does not match the approved digest
         description: An active DSPACE container has an unapproved immutable image digest.
@@ -288,7 +288,7 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
         namespace: dspace
         pod: missing-image
         container: dspace
@@ -342,7 +342,7 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
         state: executed_failure
       exp_annotations:
         summary: DSPACE isolated /chat synthetic failed, is stale, or is missing
@@ -366,7 +366,7 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
         state: stale
       exp_annotations:
         summary: DSPACE isolated /chat synthetic failed, is stale, or is missing
@@ -388,7 +388,7 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
         state: missing
       exp_annotations:
         summary: DSPACE isolated /chat synthetic failed, is stale, or is missing
@@ -410,7 +410,7 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
         state: missing
       exp_annotations:
         summary: DSPACE isolated /chat synthetic failed, is stale, or is missing
@@ -430,7 +430,7 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
         state: missing
       exp_annotations:
         summary: DSPACE isolated /chat synthetic failed, is stale, or is missing
@@ -481,7 +481,7 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
         namespace: dspace
         service: dspace-metrics
         pod: two
@@ -513,7 +513,7 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
         namespace: dspace
         pod: two
         container: dspace
@@ -544,7 +544,7 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
         namespace: dspace
         pod: one
         container: dspace
@@ -560,7 +560,7 @@ tests:
         environment: staging
         cluster: sugarkube-int
         severity: critical
-        expected_revision: 22f506e07e0b5abfd0cf756e9c5827c0458fb4b2
+        expected_revision: 67c3b44656813fc44c082b6d636f71b1340be041
         namespace: dspace
         pod: two
         container: dspace
