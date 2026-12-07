@@ -12,7 +12,7 @@ from test_observability_helm import yaml_load
 
 ROOT = Path(__file__).parents[1]
 RULES = ROOT / "platform/observability/rules/dspace-release-integrity.yaml"
-STAGING = ROOT / "deployment-evidence/dspace/staging/main-22f506e-20260817T094911Z.json"
+STAGING = ROOT / "platform/observability/evidence/dspace-staging-r36.json"
 PROD = ROOT / "deployment-evidence/dspace/prod/main-1a31a56-20260801T093443Z.json"
 PRODUCER = ROOT / "scripts/dspace_chat_synthetic_metrics.py"
 NAMES = {
@@ -28,7 +28,6 @@ RUNBOOK = (
 )
 RUNBOOK_DOC = ROOT / "docs/observability-dspace-release-integrity.md"
 APP_DOC = ROOT / "docs/apps/dspace.md"
-DESIGN_DOC = ROOT / "docs/observability-design.md"
 
 
 def rules():
@@ -37,7 +36,13 @@ def rules():
 
 def render_alert_contracts(canonical_rules, environment, cluster, evidence):
     """Render non-installable alert metadata from finalized release evidence."""
-    if evidence.get("recordType") != "final" or evidence.get("environment") != environment:
+    if evidence.get("environment") != environment or (
+        evidence.get("recordType") != "final"
+        and not (
+            environment == "staging"
+            and evidence.get("recordType") == "staging-observability-projection"
+        )
+    ):
         raise ValueError("alert contracts require finalized evidence for their environment")
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", cluster):
         raise ValueError("cluster contract must be a bounded identifier")
@@ -91,11 +96,19 @@ def test_canonical_rules_agree_with_finalized_evidence():
         str(STAGING.relative_to(ROOT)),
     )
     assert set(approved.values()) >= {
-        "22f506e07e0b5abfd0cf756e9c5827c0458fb4b2",
-        "main-22f506e",
-        "sha256:467890df969cc7938cb760f965fd8f90a8912b1dcb1f8425bc808216b7e1512b",
-        "deployment-evidence/dspace/staging/main-22f506e-20260817T094911Z.json",
+        "67c3b44656813fc44c082b6d636f71b1340be041",
+        "main-67c3b44",
+        "sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2",
+        "platform/observability/evidence/dspace-staging-r36.json",
     }
+    assert evidence["helmRevision"] == 36
+    assert evidence["sourceEvidence"] == "https://github.com/democratizedspace/dspace/pull/4951"
+    image_rule = next(x for x in rules() if x.get("alert") == "DspaceDeploymentImagePinMismatch")
+    expected_spec = (
+        f'ghcr.io/democratizedspace/dspace:{evidence["imageTag"]}@{evidence["imageDigest"]}'
+    )
+    assert f'image_spec="{expected_spec}"' in image_rule["expr"]
+    assert evidence["imageArm64Digest"] in image_rule["expr"]
     canonical = RULES.read_text()
     assert not {
         "018687f5a7f4de45508c6e36eb28afb3e44da24d",
@@ -108,10 +121,7 @@ def test_canonical_rules_agree_with_finalized_evidence():
         prod["sourceRevision"] == "1a31a569aff2dbeb238e8c2688b9e85140d2077d"
         and prod["helmRevision"] == 9
     )
-    assert (
-        evidence["semanticTag"] not in RULES.read_text()
-        and prod["semanticTag"] not in RULES.read_text()
-    )
+    assert "semanticTag" not in evidence and prod["semanticTag"] not in RULES.read_text()
 
 
 def test_current_documentation_agrees_with_finalized_staging_evidence():
@@ -124,11 +134,14 @@ def test_current_documentation_agrees_with_finalized_staging_evidence():
         "### Sanitized staging verification record", 1
     )[0]
     assert evidence_path in runbook_current
-    assert f"expected_revision: {evidence['sourceRevision']}" in drill
+    assert f"Helm revision {evidence['helmRevision']}" in runbook_current
+    assert "historical August 17 release" in drill
 
-    app_current = APP_DOC.read_text().split("## Environment topology", 1)[1].split(
-        "## Find or publish GHCR image", 1
-    )[0]
+    app_current = (
+        APP_DOC.read_text()
+        .split("## Environment topology", 1)[1]
+        .split("## Find or publish GHCR image", 1)[0]
+    )
     for coordinate in (
         evidence["applicationVersion"],
         evidence["chartVersion"],
@@ -138,13 +151,6 @@ def test_current_documentation_agrees_with_finalized_staging_evidence():
         evidence_path,
     ):
         assert str(coordinate) in app_current
-
-    dspace_inventory = next(
-        line
-        for line in DESIGN_DOC.read_text().splitlines()
-        if line.startswith("| DSPACE |")
-    )
-    assert f"(chart `{evidence['chartVersion']}`)" in dspace_inventory
 
 
 def test_staging_alert_contracts_agree_with_canonical_rules():

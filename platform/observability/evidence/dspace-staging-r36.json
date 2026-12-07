@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "recordType": "staging-observability-projection",
+  "environment": "staging",
+  "applicationVersion": "3.1.0",
+  "sourceRevision": "67c3b44656813fc44c082b6d636f71b1340be041",
+  "runtimeSourceRevision": "67c3b44656813fc44c082b6d636f71b1340be041",
+  "imageTag": "main-67c3b44",
+  "imageDigest": "sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2",
+  "imageArm64Digest": "sha256:8c839f3689785998d0e52b1bda82df134ac28840bd506d6c27818eb6b68d93fa",
+  "chartVersion": "3.1.5",
+  "chartDigest": "sha256:5eb55fdd4fb6bdc65118c300f4d80f71be238e37b45360ff5614466334825aab",
+  "helmRevision": 36,
+  "expectedDefaultChatProvider": "token-place",
+  "sourceEvidence": "https://github.com/democratizedspace/dspace/pull/4951",
+  "approvalReference": "dspace-67c3b44-staging-approval",
+  "rolloutReference": "dspace-67c3b44-staging-rollout-r36"
+}

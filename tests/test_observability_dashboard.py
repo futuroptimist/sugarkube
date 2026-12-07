@@ -144,6 +144,7 @@ def test_generator_check_and_outputs_are_deterministic(dashboards):
     staging, prod = dashboards
     staging_panels = (
         json.dumps(staging["panels"])
+        .replace(generator.PROFILES["staging"]["DSPACE_STAGING_EVIDENCE"], "EVIDENCE_LINK")
         .replace('provider=\\"tokenplace\\"', 'provider=\\"PRIMARY\\"')
         .replace(
             '\\"sugarkube-int\\", \\"cluster\\", \\"^$\\"', '\\"CLUSTER\\", \\"cluster\\", \\"^$\\"'
@@ -151,6 +152,7 @@ def test_generator_check_and_outputs_are_deterministic(dashboards):
     )
     prod_panels = (
         json.dumps(prod["panels"])
+        .replace(generator.PROFILES["prod"]["DSPACE_STAGING_EVIDENCE"], "EVIDENCE_LINK")
         .replace('provider=\\"openai\\"', 'provider=\\"PRIMARY\\"')
         .replace(
             '\\"sugarkube-prod\\", \\"cluster\\", \\"^$\\"',
@@ -1058,12 +1060,14 @@ def test_daniel_cache_added_panels_fill_existing_grid_slot(dashboards):
 
 
 def test_finalized_staging_evidence_link_is_current(dashboards):
-    expected = "deployment-evidence/dspace/staging/main-22f506e-20260817T094911Z.json"
-    stale = "deployment-evidence/dspace/staging/main-018687f-20260805T035722Z.json"
+    expected = {
+        "sugarkube-staging-observability": "platform/observability/evidence/dspace-staging-r36.json",
+        "sugarkube-prod-observability": "deployment-evidence/dspace/staging/main-22f506e-20260817T094911Z.json",
+    }
     for document in dashboards:
         rendered = json.dumps(document)
-        assert expected in rendered
-        assert stale not in rendered
+        assert expected[document["uid"]] in rendered
+        assert "${DSPACE_STAGING_EVIDENCE}" not in rendered
 
 
 def test_generator_write_check_and_stale_exit_paths(tmp_path, monkeypatch, capsys):

@@ -15,6 +15,7 @@ PROFILES = {
         "ENVIRONMENT": "staging",
         "CLUSTER": "sugarkube-int",
         "PRIMARY_PROVIDER": "tokenplace",
+        "DSPACE_STAGING_EVIDENCE": "platform/observability/evidence/dspace-staging-r36.json",
         "path": ROOT
         / "clusters/staging/observability/dashboards/sugarkube-staging-observability.json",
     },
@@ -24,6 +25,7 @@ PROFILES = {
         "ENVIRONMENT": "prod",
         "CLUSTER": "sugarkube-prod",
         "PRIMARY_PROVIDER": "openai",
+        "DSPACE_STAGING_EVIDENCE": "deployment-evidence/dspace/staging/main-22f506e-20260817T094911Z.json",
         "path": ROOT / "clusters/prod/observability/dashboards/sugarkube-prod-observability.json",
     },
 }
@@ -31,7 +33,14 @@ PROFILES = {
 
 def render(profile: dict[str, object]) -> str:
     source = TEMPLATE.read_text(encoding="utf-8")
-    for name in ("UID", "TITLE", "ENVIRONMENT", "CLUSTER", "PRIMARY_PROVIDER"):
+    for name in (
+        "UID",
+        "TITLE",
+        "ENVIRONMENT",
+        "CLUSTER",
+        "PRIMARY_PROVIDER",
+        "DSPACE_STAGING_EVIDENCE",
+    ):
         source = source.replace("${" + name + "}", str(profile[name]))
     document = json.loads(source)
     return json.dumps(document, indent=2) + "\n"
