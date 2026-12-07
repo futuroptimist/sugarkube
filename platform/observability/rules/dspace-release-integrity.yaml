@@ -12,6 +12,8 @@ groups:
       revision: '67c3b44656813fc44c082b6d636f71b1340be041'
       image: main-67c3b44
       image_digest: sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2
+      image_spec: ghcr.io/democratizedspace/dspace:main-67c3b44@sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2
+      image_arm64_digest: sha256:8c839f3689785998d0e52b1bda82df134ac28840bd506d6c27818eb6b68d93fa
       evidence: platform/observability/evidence/dspace-staging-r36.json
   - alert: DspaceBuildRevisionMismatch
     expr: (max by (revision) (dspace_build_info{environment="staging"} and on (namespace, pod) (kube_pod_container_status_ready{namespace="dspace",container="dspace"} == 1 and on (namespace, pod) kube_pod_status_phase{namespace="dspace",phase="Running"} == 1 unless on (namespace, pod) kube_pod_deletion_timestamp{namespace="dspace"})) unless on (revision) dspace_release_approved_info{environment="staging"}) or label_replace(((kube_pod_container_status_ready{namespace="dspace",container="dspace"} == 1 and on (namespace, pod) kube_pod_status_phase{namespace="dspace",phase="Running"} == 1 unless on (namespace, pod) kube_pod_deletion_timestamp{namespace="dspace"}) unless on (namespace, pod) dspace_build_info{environment="staging"}), "revision", "unknown", "", "")

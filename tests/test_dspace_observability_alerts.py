@@ -109,6 +109,8 @@ def test_canonical_rules_agree_with_finalized_evidence():
     )
     assert f'image_spec="{expected_spec}"' in image_rule["expr"]
     assert evidence["imageArm64Digest"] in image_rule["expr"]
+    assert approved["image_spec"] == expected_spec
+    assert approved["image_arm64_digest"] == evidence["imageArm64Digest"]
     canonical = RULES.read_text()
     assert not {
         "018687f5a7f4de45508c6e36eb28afb3e44da24d",

@@ -15,6 +15,7 @@ PROFILES = {
         "ENVIRONMENT": "staging",
         "CLUSTER": "sugarkube-int",
         "PRIMARY_PROVIDER": "tokenplace",
+        "DSPACE_STAGING_EVIDENCE_LABEL": "Staging observability projection",
         "DSPACE_STAGING_EVIDENCE": "platform/observability/evidence/dspace-staging-r36.json",
         "path": ROOT
         / "clusters/staging/observability/dashboards/sugarkube-staging-observability.json",
@@ -25,10 +26,36 @@ PROFILES = {
         "ENVIRONMENT": "prod",
         "CLUSTER": "sugarkube-prod",
         "PRIMARY_PROVIDER": "openai",
+        "DSPACE_STAGING_EVIDENCE_LABEL": "Finalized staging evidence",
         "DSPACE_STAGING_EVIDENCE": "deployment-evidence/dspace/staging/main-22f506e-20260817T094911Z.json",
         "path": ROOT / "clusters/prod/observability/dashboards/sugarkube-prod-observability.json",
     },
 }
+
+
+def staging_image_pin_query(expr: str) -> str:
+    """Match the pinned Deployment spec and either approved runtime digest."""
+    capability = 'dspace_release_approved_info{environment=~"$environment"}'
+    complete = (
+        'dspace_release_approved_info{application="dspace",environment="staging",'
+        'environment=~"$environment",image_spec!="",image_arm64_digest!=""}'
+    )
+    repo = "ghcr.io/democratizedspace/dspace"
+    old_match = (
+        f'label_replace(label_replace({capability}, "image_spec", "{repo}:$1", '
+        f'"image", "(.*)"), "image_id", "{repo}@$1", "image_digest", "(.*)")'
+    )
+    accepted = " or ".join(
+        f'label_replace({complete}, "image_id", "{repo}@$1", "{label}", "(.*)")'
+        for label in ("image_digest", "image_arm64_digest")
+    )
+    if expr.count(old_match) != 1:
+        raise ValueError("Image-pin panel template no longer has the expected matcher")
+    presence = f"and on() (count({capability}) > 0)"
+    if not expr.endswith(" " + presence):
+        raise ValueError("Image-pin panel template must retain its outer presence gate")
+    result = expr[: -len(presence) - 1].replace(old_match, f"({accepted})")
+    return f"({result} and on() (count({complete}) > 0)) {presence}"
 
 
 def render(profile: dict[str, object]) -> str:
@@ -40,9 +67,13 @@ def render(profile: dict[str, object]) -> str:
         "CLUSTER",
         "PRIMARY_PROVIDER",
         "DSPACE_STAGING_EVIDENCE",
+        "DSPACE_STAGING_EVIDENCE_LABEL",
     ):
         source = source.replace("${" + name + "}", str(profile[name]))
     document = json.loads(source)
+    if profile["ENVIRONMENT"] == "staging":
+        image_pin = next(panel for panel in document["panels"] if panel["id"] == 45)
+        image_pin["targets"][0]["expr"] = staging_image_pin_query(image_pin["targets"][0]["expr"])
     return json.dumps(document, indent=2) + "\n"
 
 
