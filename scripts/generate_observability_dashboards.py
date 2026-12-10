@@ -16,7 +16,7 @@ PROFILES = {
         "CLUSTER": "sugarkube-int",
         "PRIMARY_PROVIDER": "tokenplace",
         "DSPACE_STAGING_EVIDENCE_LABEL": "Staging observability projection",
-        "DSPACE_STAGING_EVIDENCE": "platform/observability/evidence/dspace-staging-r36.json",
+        "DSPACE_STAGING_EVIDENCE": "platform/observability/evidence/dspace-staging-r37.json",
         "path": ROOT
         / "clusters/staging/observability/dashboards/sugarkube-staging-observability.json",
     },

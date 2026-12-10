@@ -1067,7 +1067,7 @@ def test_daniel_cache_added_panels_fill_existing_grid_slot(dashboards):
 
 def test_finalized_staging_evidence_link_is_current(dashboards):
     expected = {
-        "sugarkube-staging-observability": "platform/observability/evidence/dspace-staging-r36.json",
+        "sugarkube-staging-observability": "platform/observability/evidence/dspace-staging-r37.json",
         "sugarkube-prod-observability": "deployment-evidence/dspace/staging/main-22f506e-20260817T094911Z.json",
     }
     for document in dashboards:
@@ -1081,7 +1081,7 @@ def test_staging_image_pin_agrees_with_approved_runtime_digests(tmp_path, dashbo
     assert promtool is not None
     staging, prod = dashboards
     projection = json.loads(
-        (ROOT / "platform/observability/evidence/dspace-staging-r36.json").read_text()
+        (ROOT / "platform/observability/evidence/dspace-staging-r37.json").read_text()
     )
     repo = "ghcr.io/democratizedspace/dspace"
     index = projection["imageDigest"]

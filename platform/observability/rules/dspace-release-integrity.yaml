@@ -9,12 +9,12 @@ groups:
       application: dspace
       environment: staging
       cluster: sugarkube-int
-      revision: '67c3b44656813fc44c082b6d636f71b1340be041'
-      image: main-67c3b44
-      image_digest: sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2
-      image_spec: ghcr.io/democratizedspace/dspace:main-67c3b44@sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2
-      image_arm64_digest: sha256:8c839f3689785998d0e52b1bda82df134ac28840bd506d6c27818eb6b68d93fa
-      evidence: platform/observability/evidence/dspace-staging-r36.json
+      revision: 'aaf6ecdbf30248f2ca3877b623e82ba180d3352a'
+      image: main-aaf6ecd
+      image_digest: sha256:b1f2a9fae7e398a5fb4a5386bc57c7dd0249530e34ac906f5b4b409c932755a8
+      image_spec: ghcr.io/democratizedspace/dspace:main-aaf6ecd@sha256:b1f2a9fae7e398a5fb4a5386bc57c7dd0249530e34ac906f5b4b409c932755a8
+      image_arm64_digest: sha256:6a6408812a964366f888bd4cf2a99cee42376d55dbbb8bb12ff56174807ded0a
+      evidence: platform/observability/evidence/dspace-staging-r37.json
   - alert: DspaceBuildRevisionMismatch
     expr: (max by (revision) (dspace_build_info{environment="staging"} and on (namespace, pod) (kube_pod_container_status_ready{namespace="dspace",container="dspace"} == 1 and on (namespace, pod) kube_pod_status_phase{namespace="dspace",phase="Running"} == 1 unless on (namespace, pod) kube_pod_deletion_timestamp{namespace="dspace"})) unless on (revision) dspace_release_approved_info{environment="staging"}) or label_replace(((kube_pod_container_status_ready{namespace="dspace",container="dspace"} == 1 and on (namespace, pod) kube_pod_status_phase{namespace="dspace",phase="Running"} == 1 unless on (namespace, pod) kube_pod_deletion_timestamp{namespace="dspace"}) unless on (namespace, pod) dspace_build_info{environment="staging"}), "revision", "unknown", "", "")
     for: 10m
@@ -23,7 +23,7 @@ groups:
       environment: staging
       cluster: sugarkube-int
       severity: critical
-      expected_revision: '67c3b44656813fc44c082b6d636f71b1340be041'
+      expected_revision: 'aaf6ecdbf30248f2ca3877b623e82ba180d3352a'
     annotations:
       summary: DSPACE runtime revision differs from the approved release
       description: Runtime revision {{ $labels.revision }} is not approved; reconcile the immutable release coordinates.
@@ -38,7 +38,7 @@ groups:
       environment: staging
       cluster: sugarkube-int
       severity: critical
-      expected_revision: '67c3b44656813fc44c082b6d636f71b1340be041'
+      expected_revision: 'aaf6ecdbf30248f2ca3877b623e82ba180d3352a'
     annotations:
       summary: DSPACE replicas report mixed build revisions
       description: More than one active revision persisted beyond the rollout settling window.
@@ -46,14 +46,14 @@ groups:
       remediation: Pause the rollout; inspect ReplicaSets and converge all ready pods on the approved revision.
       runbook_url: https://github.com/futuroptimist/sugarkube/blob/main/docs/observability-dspace-release-integrity.md#dspacemixedbuildrevisions
   - alert: DspaceDeploymentImagePinMismatch
-    expr: max by (pod, image_id, image_spec) ((kube_pod_container_info{namespace="dspace",container="dspace"} unless on (namespace, pod, container) kube_pod_container_info{namespace="dspace",container="dspace",image_id=~"^(docker-pullable://)?ghcr[.]io/democratizedspace/dspace@(sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2|sha256:8c839f3689785998d0e52b1bda82df134ac28840bd506d6c27818eb6b68d93fa)$",image_spec="ghcr.io/democratizedspace/dspace:main-67c3b44@sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2"}) and on (namespace, pod, container) (kube_pod_container_status_ready{namespace="dspace",container="dspace"} == 1 and on (namespace, pod) kube_pod_status_phase{namespace="dspace",phase="Running"} == 1 unless on (namespace, pod) kube_pod_deletion_timestamp{namespace="dspace"})) or label_replace(label_replace((kube_pod_container_status_ready{namespace="dspace",container="dspace"} == 1 and on (namespace, pod) kube_pod_status_phase{namespace="dspace",phase="Running"} == 1 unless on (namespace, pod) kube_pod_deletion_timestamp{namespace="dspace"}) unless on (namespace, pod, container) kube_pod_container_info{namespace="dspace",container="dspace"}, "image_id", "unknown", "", ""), "image_spec", "unknown", "", "")
+    expr: max by (pod, image_id, image_spec) ((kube_pod_container_info{namespace="dspace",container="dspace"} unless on (namespace, pod, container) kube_pod_container_info{namespace="dspace",container="dspace",image_id=~"^(docker-pullable://)?ghcr[.]io/democratizedspace/dspace@(sha256:b1f2a9fae7e398a5fb4a5386bc57c7dd0249530e34ac906f5b4b409c932755a8|sha256:6a6408812a964366f888bd4cf2a99cee42376d55dbbb8bb12ff56174807ded0a)$",image_spec="ghcr.io/democratizedspace/dspace:main-aaf6ecd@sha256:b1f2a9fae7e398a5fb4a5386bc57c7dd0249530e34ac906f5b4b409c932755a8"}) and on (namespace, pod, container) (kube_pod_container_status_ready{namespace="dspace",container="dspace"} == 1 and on (namespace, pod) kube_pod_status_phase{namespace="dspace",phase="Running"} == 1 unless on (namespace, pod) kube_pod_deletion_timestamp{namespace="dspace"})) or label_replace(label_replace((kube_pod_container_status_ready{namespace="dspace",container="dspace"} == 1 and on (namespace, pod) kube_pod_status_phase{namespace="dspace",phase="Running"} == 1 unless on (namespace, pod) kube_pod_deletion_timestamp{namespace="dspace"}) unless on (namespace, pod, container) kube_pod_container_info{namespace="dspace",container="dspace"}, "image_id", "unknown", "", ""), "image_spec", "unknown", "", "")
     for: 10m
     labels:
       application: dspace
       environment: staging
       cluster: sugarkube-int
       severity: critical
-      expected_revision: '67c3b44656813fc44c082b6d636f71b1340be041'
+      expected_revision: 'aaf6ecdbf30248f2ca3877b623e82ba180d3352a'
     annotations:
       summary: DSPACE active pod image does not match the approved digest
       description: An active DSPACE container has an unapproved immutable image digest.
@@ -68,7 +68,7 @@ groups:
       environment: staging
       cluster: sugarkube-int
       severity: critical
-      expected_revision: '67c3b44656813fc44c082b6d636f71b1340be041'
+      expected_revision: 'aaf6ecdbf30248f2ca3877b623e82ba180d3352a'
     annotations:
       summary: DSPACE isolated /chat synthetic failed, is stale, or is missing
       description: A zero success value is an executed failure; timestamp age or absence is a fail-closed producer failure.
@@ -83,7 +83,7 @@ groups:
       environment: staging
       cluster: sugarkube-int
       severity: critical
-      expected_revision: '67c3b44656813fc44c082b6d636f71b1340be041'
+      expected_revision: 'aaf6ecdbf30248f2ca3877b623e82ba180d3352a'
     annotations:
       summary: Prometheus has no healthy DSPACE metrics target
       description: The DSPACE ServiceMonitor target is down or missing; this does not by itself prove the application is down.
