@@ -12,7 +12,7 @@ from test_observability_helm import yaml_load
 
 ROOT = Path(__file__).parents[1]
 RULES = ROOT / "platform/observability/rules/dspace-release-integrity.yaml"
-STAGING = ROOT / "platform/observability/evidence/dspace-staging-r36.json"
+STAGING = ROOT / "platform/observability/evidence/dspace-staging-r37.json"
 PROD = ROOT / "deployment-evidence/dspace/prod/main-1a31a56-20260801T093443Z.json"
 PRODUCER = ROOT / "scripts/dspace_chat_synthetic_metrics.py"
 NAMES = {
@@ -96,13 +96,13 @@ def test_canonical_rules_agree_with_finalized_evidence():
         str(STAGING.relative_to(ROOT)),
     )
     assert set(approved.values()) >= {
-        "67c3b44656813fc44c082b6d636f71b1340be041",
-        "main-67c3b44",
-        "sha256:d70c6877c36f3a7d5160e68350fa24f344bb5af386ea138270b4b94934b0aca2",
-        "platform/observability/evidence/dspace-staging-r36.json",
+        "aaf6ecdbf30248f2ca3877b623e82ba180d3352a",
+        "main-aaf6ecd",
+        "sha256:b1f2a9fae7e398a5fb4a5386bc57c7dd0249530e34ac906f5b4b409c932755a8",
+        "platform/observability/evidence/dspace-staging-r37.json",
     }
-    assert evidence["helmRevision"] == 36
-    assert evidence["sourceEvidence"] == "https://github.com/democratizedspace/dspace/pull/4951"
+    assert evidence["helmRevision"] == 37
+    assert evidence["sourceEvidence"] == "https://github.com/democratizedspace/dspace/pull/4961"
     image_rule = next(x for x in rules() if x.get("alert") == "DspaceDeploymentImagePinMismatch")
     expected_spec = (
         f'ghcr.io/democratizedspace/dspace:{evidence["imageTag"]}@{evidence["imageDigest"]}'
