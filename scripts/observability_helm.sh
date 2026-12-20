@@ -32,6 +32,7 @@ TIMEOUT="${SUGARKUBE_OBSERVABILITY_HELM_TIMEOUT:-20m}"
 REQUEST_TIMEOUT="${SUGARKUBE_OBSERVABILITY_REQUEST_TIMEOUT:-14s}"
 GRAFANA_URL="http://sugarkube3.local:30300"
 PAGERDUTY_SECRET="alertmanager-pagerduty"
+PAGERDUTY_TEST_SECRET="alertmanager-pagerduty-test"
 WATCHDOG_SECRET="alertmanager-healthchecks-watchdog"
 ALERTMANAGER_VALIDATOR="${ROOT}/scripts/verify_observability_alertmanager.rb"
 PROMETHEUS_RETENTION_VALIDATOR="${ROOT}/scripts/verify_prometheus_retention.rb"
@@ -196,7 +197,17 @@ assert_watchdog_secret() {
   fi
   echo "Watchdog Secret contract exists (value intentionally not read or printed)."
 }
-assert_integration_secrets() { assert_pagerduty_secret && assert_watchdog_secret; }
+assert_pagerduty_test_secret() {
+  local present
+  if ! present="$(kubectl -n "${NAMESPACE}" get secret "${PAGERDUTY_TEST_SECRET}" -o 'go-template={{if index .data "routing-key"}}present{{end}}' 2>/dev/null)" || [[ "${present}" != present ]]; then
+    echo "ERROR: staging requires a nonempty routing-key in monitoring/alertmanager-pagerduty-test (value not printed)." >&2
+    return 15
+  fi
+}
+assert_integration_secrets() {
+  assert_pagerduty_secret && assert_watchdog_secret || return $?
+  if [[ "${ENVIRONMENT}" == staging ]]; then assert_pagerduty_test_secret; fi
+}
 assert_grafana_secret() {
   local present admin_key="admin-pass""word"
   if ! present="$(kubectl -n "${NAMESPACE}" get secret "${GRAFANA_SECRET}" -o "go-template={{if and (index .data \"admin-user\") (index .data \"${admin_key}\")}}present{{end}}" 2>/dev/null)" || [[ "$present" != present ]]; then
@@ -851,8 +862,9 @@ pagerduty_test() (
     "") echo "ERROR: PagerDuty test requires an explicit action: fire or resolve." >&2; return 17 ;;
     *) echo "ERROR: unsupported PagerDuty test action '${action}'; expected fire or resolve." >&2; return 17 ;;
   esac
-  require_tools kubectl python3 curl sleep
+  require_tools kubectl python3 ruby curl sleep
   assert_context
+  assert_pagerduty_test_secret
   ends_at="$(ACTION="${action}" python3 -c 'from datetime import datetime, timedelta, timezone
 import os
 now = datetime.now(timezone.utc)
@@ -886,7 +898,7 @@ print(end.isoformat(timespec="seconds").replace("+00:00", "Z"))')"
   ENDS_AT="${ends_at}" python3 -c 'import json, os, sys
 json.dump([{
   "labels": {
-    "alertname": "SugarkubePagerDutyTest",
+    "alertname": "SugarkubePagerDutyIsolatedTest",
     "environment": "staging",
     "cluster": "sugarkube-int",
     "severity": "critical"
@@ -916,6 +928,15 @@ json.dump([{
     sleep 1
   done
   [[ -n "${port}" ]] || { echo "ERROR: Alertmanager port-forward did not establish an owned loopback listener (diagnostics redacted)." >&2; return 19; }
+  port_forward_running || port_forward_stopped
+
+  if ! curl --fail --silent --show-error --noproxy '*' --connect-timeout 3 --max-time 10 \
+    --max-filesize 2097152 --output "${test_tmp}/loaded-status.json" \
+    "http://127.0.0.1:${port}/api/v2/status" 2>"${test_tmp}/curl.log"; then
+    echo "ERROR: unable to verify the loaded staging test route; nothing submitted." >&2
+    return 16
+  fi
+  ruby "${ALERTMANAGER_VALIDATOR}" staging loaded-test "${test_tmp}/loaded-status.json"
   port_forward_running || port_forward_stopped
 
   if ! curl --silent --show-error --noproxy '*' --connect-timeout 3 --max-time 10 \

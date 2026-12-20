@@ -410,7 +410,8 @@ is not rollout evidence.
    ```bash
    just observability-render env=staging
    ```
-3. Confirm `grafana-admin-credentials` exists without printing values:
+3. Confirm `grafana-admin-credentials` exists without printing values, and provision the
+   existing integration Secrets and the separate PagerDuty test Secret before installing:
    ```bash
    kubectl -n monitoring get secret grafana-admin-credentials
    ```
@@ -505,8 +506,11 @@ health panels remain Phase 2 work and are not presented as implemented here.
 - Alertmanager: one replica with root/default no-op receiver named exactly
   `"null"`. The existing watchdog route, its order, and its 30-second group wait,
   one-minute group interval, and five-minute repeat interval remain preserved.
-  The exact-label `SugarkubePagerDutyTest` route is deployed and has passed its
-  manual fire/acknowledge/resolve delivery drill. The deployed staging allowlist also routes exactly
+  Historical evidence: the exact-label `SugarkubePagerDutyTest` route was deployed
+  and has passed its manual fire, acknowledgement, and recovery drill on the shared
+  integration. That is not isolation evidence. The repository's new staging alert
+  is `SugarkubePagerDutyIsolatedTest`, pending staging rollout and qualification.
+  The deployed staging allowlist also routes exactly
   `DspaceBuildRevisionMismatch`,
   `DspaceMixedBuildRevisions`, `DspaceDeploymentImagePinMismatch`,
   `DspaceChatSyntheticFailed`, and `DspaceMetricsTargetDown` to
@@ -598,88 +602,75 @@ Do not use `--reuse-values` for the next forward upgrade; commit the full intend
 
 ## PagerDuty staging fire and resolve runbook
 
-Repository support alone is not deployment or delivery evidence. This manual procedure is staging-only; no CI,
-render, install, upgrade, status, or verification command sends an alert.
+Repository changes do not deploy monitoring or deliver a page. Apply and drill
+with separate approvals. Keep DSPACE and its existing PagerDuty incident untouched.
 
-This drill has been successfully completed end to end: phone receipt and acknowledgement were
-confirmed, and resolution arrived after the expected default Alertmanager delay of approximately
-five minutes. Retain the procedure below for regression drills.
+1. In PagerDuty, provision a dedicated staging drill service with a **direct**
+   Events API V2 integration, not a global integration or the existing
+   Sugarkube Staging integration. Do not share alert grouping with the existing
+   workload service. For the approved drill window, confirm that its escalation
+   policy has the agreed, consenting test recipient on call. PagerDuty drops
+   triggers when no one is on call; a suppressed alert does not prove delivery.
+2. Outside Git, provision `monitoring/alertmanager-pagerduty-test` with key
+   `routing-key` using the interactive procedure below. Do not copy or rotate
+   `monitoring/alertmanager-pagerduty`. A different file path is not proof of a
+   different PagerDuty key: confirm the new value came from the direct test
+   service. Never put either key in chat, command arguments, or the PR.
+3. Review `just observability-render env=staging`. Only the synthetic receiver
+   may use the new file. Confirm the workload and watchdog routes are unchanged
+   and the production render is unchanged. Install and upgrade fail before Helm
+   mutation if the staging test credential is missing or empty.
+4. After the separately approved monitoring apply, run
+   `just observability-verify env=staging` from its matching checkout. Confirm the
+   test service is clear of open drill incidents. Record the existing workload
+   incident's state without changing it. Do not run the drill from an older
+   checkout or after rollback to the shared receiver.
+5. With the approved recipient ready, use
+   `just observability-pagerduty-test env=staging action=fire`. The helper checks
+   the loaded route over the same local port-forward before sending anything;
+   an accepted Alertmanager response is not delivery proof. Observe and record
+   the new PagerDuty test incident and actual notification receipt before
+   submitting recovery. The synthetic alert expires after 15 minutes.
+6. Resolve the same test alert with
+   `just observability-pagerduty-test env=staging action=resolve`. Confirm the
+   same test incident resolves and the existing incident did not acquire this
+   alert or change state because of the drill. Record the test incident ID and
+   fire, receipt, and recovery times without including secrets. The separate
+   scheduled-run miss and soak checks are not satisfied by this drill.
+7. For rollback, restore the previous monitoring Helm revision and verify it
+   from its matching checkout. Keep the new Secret until no loaded or rollback
+   configuration needs its mount. The previous shared test route is not an
+   approved fallback for firing or resolving a drill.
 
-1. Select and verify the staging context before creating or rotating anything:
 
-   ```bash
-   just kubeconfig-env env=staging
-   test "$(kubectl config current-context)" = sugar-staging
-   ```
+### Provisioning the staging test credential
 
-2. Create or rotate the `monitoring/alertmanager-pagerduty` Secret without putting the routing key in
-   history, arguments, files, or output. Run this from an interactive terminal (the hidden read is
-   intentionally not suitable for a pasted automation transcript):
+Run this in an interactive terminal after confirming that the test service is
+dedicated and checking the context. It is not a command for a pasted tool
+transcript. Leave shell tracing disabled while handling the value.
 
-   ```bash
-   read -r -s -p 'PagerDuty routing key: ' PAGERDUTY_ROUTING_KEY; printf '\n'
-   printf %s "$PAGERDUTY_ROUTING_KEY" |
-     kubectl -n monitoring create secret generic alertmanager-pagerduty \
-       --from-file=routing-key=/dev/stdin --dry-run=client -o yaml |
-     kubectl apply -f -
-   unset PAGERDUTY_ROUTING_KEY
-   ```
+```bash
+(
+  set +x
+  set -euo pipefail
+  test "$(kubectl config current-context)" = sugar-staging
+  trap 'unset pagerduty_test_key' EXIT
+  read -r -s -p 'Dedicated staging test integration key: ' pagerduty_test_key
+  printf '\n'
+  test -n "$pagerduty_test_key"
+  printf %s "$pagerduty_test_key" |
+    kubectl -n monitoring create secret generic alertmanager-pagerduty-test \
+      --from-file=routing-key=/dev/stdin --dry-run=client -o yaml |
+    kubectl apply -f -
+)
+```
 
-   The pipe keeps the value off the process list and disk. Neither command prints the Secret value.
-3. Render and inspect the pinned proposal offline:
-
-   ```bash
-   just observability-render env=staging >/tmp/kube-prometheus-stack.rendered.yaml
-   ruby scripts/verify_observability_alertmanager.rb rendered \
-     /tmp/kube-prometheus-stack.rendered.yaml
-   ```
-
-   Confirm the validator reports the exact synthetic route, the exact five-alert
-   DSPACE allowlist, file references, and Secret mount contract; remove the
-   temporary render after review. This validates repository structure only; use
-   the focused [DSPACE release-integrity runbook](observability-dspace-release-integrity.md)
-   for the completed staging proof and repeatable regression drill.
-4. Upgrade and verify:
-
-   ```bash
-   just observability-upgrade env=staging
-   just observability-verify env=staging
-   ```
-
-   Upgrade fails closed before Helm mutation when the credential Secret or its nonempty key is absent.
-5. Explicitly fire the bounded synthetic alert (it auto-ends after 15 minutes if abandoned):
-
-   ```bash
-   just observability-pagerduty-test env=staging action=fire
-   ```
-
-6. In PagerDuty, manually confirm phone receipt and acknowledge the incident. The repository cannot
-   assert this external observation.
-7. Resolve the same alert fingerprint, then manually confirm PagerDuty resolution:
-
-   ```bash
-   just observability-pagerduty-test env=staging action=resolve
-   ```
-
-8. If necessary, use `helm -n monitoring history kube-prometheus-stack`, roll back to the prior
-   known-good revision with the command in [Rollback](#rollback), and run verification from the Git
-   revision that produced that Helm revision (or use the configuration-neutral health checks described
-   there).
-9. Do **not** delete the credential Secret before rolling back configuration that references its
-   mounted file. A missing mounted Secret can prevent Alertmanager from starting, including during a
-   rollback whose configuration still expects it.
-10. For rotation, repeat step 2 with the new value, then reload it deterministically and verify:
-
-   ```bash
-   kubectl -n monitoring rollout restart \
-     statefulset/alertmanager-kube-prometheus-stack-alertmanager
-   kubectl -n monitoring rollout status \
-     statefulset/alertmanager-kube-prometheus-stack-alertmanager --timeout=20m
-   just observability-verify env=staging
-   ```
-
-   Repeat the explicit fire/acknowledge/resolve confirmations. Revoke the old integration key only
-   after the new path is proven. Keep the Secret present throughout rollback safety windows.
+When rotating a previously installed credential, use the same hidden-input
+pattern with the intended Secret name and keep workload and test integrations
+separate. In a separately approved maintenance window, reload Alertmanager,
+check the StatefulSet rollout, and run `just observability-verify env=staging`.
+Only retire the previous key after confirming the new path and rollback
+requirements. Do not rotate the existing workload key as part of this drill.
 
 ## Per-node Healthchecks.io heartbeat rollout
 

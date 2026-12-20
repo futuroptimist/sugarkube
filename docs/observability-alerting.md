@@ -129,12 +129,14 @@ What each check detects, and does not:
 - Route only explicitly named, reviewed, and tested Sugarkube alerts to PagerDuty — an allowlist, not
   the chart's entire default rule set. Do not forward `kube-prometheus-stack`'s bundled rules
   wholesale before auditing each one individually.
-- Staging repository support now mounts `monitoring/alertmanager-pagerduty` and reads its
-  `routing-key` key from
-  `/etc/alertmanager/secrets/alertmanager-pagerduty/routing-key`; the credential is never inline.
-  The synthetic `SugarkubePagerDutyTest` route and the exact five-alert DSPACE workload allowlist are
-  deployed in staging. Both delivery paths have been manually proven; the DSPACE proof deliberately
-  fired three of the five installed alerts. Unrelated alerts still fall through to `"null"`.
+- The deployed staging workload receiver uses `monitoring/alertmanager-pagerduty`
+  for actionable alerts. The historical `SugarkubePagerDutyTest` drill proved
+  delivery on the shared route; it did not prove incident isolation.
+- The staging overlay now defines `SugarkubePagerDutyIsolatedTest` and mounts a
+  separate `monitoring/alertmanager-pagerduty-test` Secret. Only the synthetic
+  test receiver uses it. The staging workload allowlist, default null receiver,
+  Healthchecks watchdog, and production routing are unchanged. The isolated
+  path still needs a separately approved rollout and live drill.
 - Set `send_resolved: true` on the PagerDuty receiver so incidents auto-resolve when the underlying
   alert clears.
 - Define sensible `group_by`, `group_wait`, `group_interval`, and `repeat_interval` values so a single
