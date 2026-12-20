@@ -39,6 +39,7 @@ CANONICAL_APPLICATION_SLI_RULES = (
 )
 SCRIPT = ROOT / "scripts" / "observability_helm.sh"
 ALERTMANAGER_VALIDATOR = ROOT / "scripts" / "verify_observability_alertmanager.rb"
+ALERTMANAGER_STATUS_V0331 = ROOT / "tests" / "fixtures" / "alertmanager-v0.33.1-staging-status.json"
 DASHBOARD = ROOT / "clusters/staging/observability/dashboards/sugarkube-staging-observability.json"
 PROD_DASHBOARD = ROOT / "clusters/prod/observability/dashboards/sugarkube-prod-observability.json"
 JUSTFILE = ROOT / "justfile"
@@ -1611,6 +1612,12 @@ case "$url" in
       status-malformed) printf '%s' 'PRIVATE_STATUS_SENTINEL' > "$output"; exit 0 ;;
       status-shared) sed 's|/alertmanager-pagerduty-test/routing-key|/alertmanager-pagerduty/routing-key|' "$ALERTMANAGER_CONFIG" > "$output.yaml" ;;
       status-old) sed 's|SugarkubePagerDutyIsolatedTest|SugarkubePagerDutyTest|' "$ALERTMANAGER_CONFIG" > "$output.yaml" ;;
+      status-muted|status-active)
+        interval=mute_time_intervals
+        [ "$PAGERDUTY_MODE" != status-active ] || interval=active_time_intervals
+        sed "/receiver: pagerduty-synthetic-test$/a\\      $interval: [PRIVATE_STATUS_SENTINEL]" \
+          "$ALERTMANAGER_CONFIG" > "$output.yaml"
+        ;;
       *) cp "$ALERTMANAGER_CONFIG" "$output.yaml" ;;
     esac
     python3 -c 'import json,sys; print(json.dumps({"config":{"original":open(sys.argv[1]).read()}}))' "$output.yaml" > "$output"
@@ -3654,13 +3661,57 @@ def test_alertmanager_validator_rejects_changed_danielsmith_allowlist(
     assert "DSPACE route matchers are not the exact alert allowlist" in result.stderr
 
 
-@pytest.mark.parametrize("mode", ["status-unavailable", "status-malformed", "status-shared", "status-old"])
+def test_loaded_pagerduty_guard_accepts_alertmanager_v0_33_1_status():
+    # GET /api/v2/status from the chart-pinned v0.33.1 daemon on loopback,
+    # loaded with the offline staging Helm render. Kept config.original
+    # verbatim and the version; no credentials, cluster access or alerts.
+    result = subprocess.run(
+        ["ruby", str(ALERTMANAGER_VALIDATOR), "staging", "loaded-test", str(ALERTMANAGER_STATUS_V0331)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Loaded staging PagerDuty file references verified" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("replacement", "reason"),
+    [
+        ("    name: PRIVATE_STATUS_SENTINEL", "unexpected loaded test receiver labels"),
+        ("    name: pagerduty-synthetic-test\n    extra: PRIVATE_STATUS_SENTINEL",
+         "unexpected loaded test receiver labels"),
+        ("    name: pagerduty-synthetic-test\n  webhook_configs: [{url_file: PRIVATE_STATUS_SENTINEL}]",
+         "loaded test receiver contains another integration"),
+    ],
+)
+def test_loaded_pagerduty_guard_rejects_unexpected_receiver_fields(tmp_path, replacement, reason):
+    status = json.loads(ALERTMANAGER_STATUS_V0331.read_text(encoding="utf-8"))
+    original = status["config"]["original"]
+    expected = "    name: pagerduty-synthetic-test"
+    assert original.count(expected) == 1
+    status["config"]["original"] = original.replace(expected, replacement)
+    fixture = tmp_path / "unexpected-status.json"
+    fixture.write_text(json.dumps(status), encoding="utf-8")
+    result = subprocess.run(
+        ["ruby", str(ALERTMANAGER_VALIDATOR), "staging", "loaded-test", str(fixture)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 16
+    assert reason in result.stderr
+    assert "PRIVATE_STATUS_SENTINEL" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["status-unavailable", "status-malformed", "status-shared", "status-old", "status-muted", "status-active"],
+)
 @pytest.mark.parametrize("action", ["fire", "resolve"])
 def test_pagerduty_drill_refuses_unverified_loaded_isolation(tmp_path, mode, action):
     result, audit = run_helper(tmp_path, "pagerduty-test", action=action, pagerduty_mode=mode)
     assert result.returncode == 16, result.stderr
     assert "/api/v2/status" in audit
     assert "/api/v2/alerts" not in audit
+    if mode in {"status-muted", "status-active"}:
+        assert "loaded staging route uses time intervals" in result.stderr
     assert "PRIVATE_STATUS_SENTINEL" not in result.stdout + result.stderr
     assert not list(tmp_path.glob("sugarkube-alertmanager-test.*"))
 

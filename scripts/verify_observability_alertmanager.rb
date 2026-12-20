@@ -29,6 +29,12 @@ if mode == "loaded-test"
     expected = YAML.safe_load_file(File.expand_path("../clusters/staging/observability/kube-prometheus-stack.values.yaml", __dir__))
                   .fetch("alertmanager").fetch("config")
     actual_root, desired_root = [config, expected].map { |value| value.fetch("route") }
+    [actual_root, *actual_root.fetch("routes")].each do |route|
+      %w[mute_time_intervals active_time_intervals].each do |field|
+        value = route[field]
+        fail_closed("loaded staging route uses time intervals") unless value.nil? || value == []
+      end
+    end
     route_signatures = lambda do |root|
       root.fetch("routes").map do |child|
         raise ArgumentError unless !child["continue"] && Array(child["routes"]).empty? &&
@@ -45,8 +51,15 @@ if mode == "loaded-test"
     { PD_RECEIVER => PD_TEST_PATH, DSPACE_RECEIVER => PD_PATH }.each do |name, key_file|
       receiver = actual_receivers.find { |entry| entry["name"] == name }
       configs = receiver.fetch("pagerduty_configs")
-      fail_closed("loaded test receiver contains another integration") if
-        name == PD_RECEIVER && receiver.keys.sort != %w[name pagerduty_configs]
+      if name == PD_RECEIVER
+        # Alertmanager v0.33.1 adds a name label when serializing loaded status.
+        expected_fields = %w[name pagerduty_configs]
+        if receiver.key?("labels")
+          fail_closed("unexpected loaded test receiver labels") unless receiver["labels"] == { "name" => name }
+          expected_fields << "labels"
+        end
+        fail_closed("loaded test receiver contains another integration") unless receiver.keys.sort == expected_fields.sort
+      end
       fail_closed("loaded PagerDuty receiver does not use its dedicated file reference") unless
         configs.length == 1 && configs[0]["routing_key_file"] == key_file &&
           configs[0]["send_resolved"] == true && !configs[0].key?("routing_key") &&
