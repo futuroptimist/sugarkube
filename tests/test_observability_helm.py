@@ -335,6 +335,7 @@ def test_chart_version_and_values_define_shared_staging_and_production_baseline(
     assert alertmanager["alertmanagerSpec"]["secrets"] == [
         "alertmanager-pagerduty",
         "alertmanager-healthchecks-watchdog",
+        "alertmanager-pagerduty-test",
     ]
     route = alertmanager["config"]["route"]
     assert route["receiver"] == "null"
@@ -349,7 +350,7 @@ def test_chart_version_and_values_define_shared_staging_and_production_baseline(
     assert route["routes"][2] == {
         "receiver": "pagerduty-synthetic-test",
         "matchers": [
-            'alertname="SugarkubePagerDutyTest"',
+            'alertname="SugarkubePagerDutyIsolatedTest"',
             'environment="staging"',
             'cluster="sugarkube-int"',
             'severity="critical"',
@@ -368,7 +369,7 @@ def test_chart_version_and_values_define_shared_staging_and_production_baseline(
     )
     pagerduty = pagerduty_receiver["pagerduty_configs"][0]
     assert pagerduty == {
-        "routing_key_file": "/etc/alertmanager/secrets/alertmanager-pagerduty/routing-key",
+        "routing_key_file": "/etc/alertmanager/secrets/alertmanager-pagerduty-test/routing-key",
         "send_resolved": True,
     }
 
@@ -432,9 +433,9 @@ def test_production_values_disable_builtin_watchdog_rule():
 def rendered_alertmanager_fixture(
     *, secret="alertmanager-pagerduty", path=None, matchers=None, inline=False
 ):
-    path = path or "/etc/alertmanager/secrets/alertmanager-pagerduty/routing-key"
+    path = path or "/etc/alertmanager/secrets/alertmanager-pagerduty-test/routing-key"
     matchers = matchers or [
-        'alertname="SugarkubePagerDutyTest"',
+        'alertname="SugarkubePagerDutyIsolatedTest"',
         'environment="staging"',
         'cluster="sugarkube-int"',
         'severity="critical"',
@@ -447,7 +448,7 @@ kind: Alertmanager
 metadata:
   name: kube-prometheus-stack-alertmanager
 spec:
-  secrets: [{secret}, alertmanager-healthchecks-watchdog]
+  secrets: [{secret}, alertmanager-healthchecks-watchdog, alertmanager-pagerduty-test]
 ---
 apiVersion: v1
 kind: Secret
@@ -492,7 +493,7 @@ stringData:
             send_resolved: true{inline_field}
       - name: pagerduty-dspace
         pagerduty_configs:
-          - routing_key_file: {path}
+          - routing_key_file: /etc/alertmanager/secrets/alertmanager-pagerduty/routing-key
             send_resolved: true
       - name: healthchecks-watchdog
         webhook_configs:
@@ -506,7 +507,7 @@ stringData:
 @pytest.mark.parametrize(
     ("kwargs", "diagnostic"),
     [
-        ({"secret": "wrong-secret"}, "exactly the two expected"),
+        ({"secret": "wrong-secret"}, "exactly the three expected"),
         ({"path": "/wrong/path"}, "PagerDuty configuration is malformed"),
         ({"matchers": ['severity="critical"']}, "exact synthetic allowlist"),
         ({"inline": True}, "inline credentials or webhook URLs are forbidden"),
@@ -728,8 +729,9 @@ def test_operations_runbook_describes_dspace_operator_contract():
     ):
         assert source in operations
 
-    assert "SugarkubePagerDutyTest" in operations
-    assert "deployed and has passed" in operations
+    assert "SugarkubePagerDutyIsolatedTest" in operations
+    assert "pending staging rollout and qualification" in operations
+    assert "That is not isolation evidence." in operations
     assert "The deployed staging allowlist also routes exactly" in operations
     assert "All five rules are loaded, healthy, and inactive in steady state" in operations
     assert "it did not deliberately fire all five" in operations
@@ -1381,7 +1383,7 @@ case "$*" in
       sed -e 's/environment="staging"/environment="prod"/' -e 's/cluster="sugarkube-int"/cluster="sugarkube-prod"/' -e 's/^/    /' "$ALERTMANAGER_CONFIG"
       exit 0
     fi
-    printf '%s\n' '---' 'apiVersion: monitoring.coreos.com/v1' 'kind: Alertmanager' 'metadata:' '  name: kube-prometheus-stack-alertmanager' 'spec:' '  secrets:' '    - alertmanager-pagerduty' '    - alertmanager-healthchecks-watchdog'
+    printf '%s\n' '---' 'apiVersion: monitoring.coreos.com/v1' 'kind: Alertmanager' 'metadata:' '  name: kube-prometheus-stack-alertmanager' 'spec:' '  secrets:' '    - alertmanager-pagerduty' '    - alertmanager-healthchecks-watchdog' '    - alertmanager-pagerduty-test'
     printf '%s\n' '---' 'apiVersion: v1' 'kind: Secret' 'metadata:' '  name: alertmanager-kube-prometheus-stack-alertmanager' 'stringData:' '  alertmanager.yaml: |'
     sed 's/^/    /' "$ALERTMANAGER_CONFIG"
     exit 0
@@ -1458,7 +1460,9 @@ case "$*" in
     printf '%s\n' '{"spec":{"replicas":1,"retention":"90d","retentionSize":"100GB"}}' ;;
   *"get prometheus kube-prometheus-stack-prometheus"*) echo 1 ;;
   *"get alertmanager kube-prometheus-stack-alertmanager -o yaml"*)
-    printf '%s\n' 'apiVersion: monitoring.coreos.com/v1' 'kind: Alertmanager' 'metadata:' '  name: kube-prometheus-stack-alertmanager' 'spec:' '  secrets:' '    - alertmanager-pagerduty' '    - alertmanager-healthchecks-watchdog' ;;
+    printf '%s\n' 'apiVersion: monitoring.coreos.com/v1' 'kind: Alertmanager' 'metadata:' '  name: kube-prometheus-stack-alertmanager' 'spec:' '  secrets:' '    - alertmanager-pagerduty' '    - alertmanager-healthchecks-watchdog'
+    if [ "$ENV_NAME" = staging ]; then printf '%s\n' '    - alertmanager-pagerduty-test'; fi
+    ;;
   *"get alertmanager kube-prometheus-stack-alertmanager"*) echo 1 ;;
   *"get secret alertmanager-kube-prometheus-stack-alertmanager -o yaml"*)
     printf '%s\n' 'apiVersion: v1' 'kind: Secret' 'metadata:' '  name: alertmanager-kube-prometheus-stack-alertmanager' 'stringData:' '  alertmanager.yaml: |'
@@ -1472,6 +1476,7 @@ case "$*" in
     ;;
   *"get secret grafana-admin-credentials -o go-template="*) [ "$KUBECTL_MODE" != missing-grafana ] || exit 44; [ "$KUBECTL_MODE" != empty-grafana ] && echo present ;;
   *"get secret alertmanager-pagerduty -o go-template="*) [ "$KUBECTL_MODE" != missing-pagerduty ] || exit 44; [ "$KUBECTL_MODE" != empty-pagerduty ] && echo present ;;
+  *"get secret alertmanager-pagerduty-test -o go-template="*) [ "$KUBECTL_MODE" != missing-pagerduty-test ] || exit 44; [ "$KUBECTL_MODE" != empty-pagerduty-test ] && echo present ;;
   *"get secret alertmanager-healthchecks-watchdog -o go-template="*) [ "$KUBECTL_MODE" != missing-watchdog ] || exit 44; [ "$KUBECTL_MODE" != empty-watchdog ] && echo present ;;
   *"create secret generic alertmanager-healthchecks-watchdog --from-file=ping-url=/dev/stdin --dry-run=client -o yaml"*)
     cat > "$WATCHDOG_CREATE_STDIN"
@@ -1599,6 +1604,19 @@ done
   */api/v2/silences) cp "$data" "$WATCHDOG_SILENCE_PAYLOAD" ;;
   *) cp "$data" "$ALERT_PAYLOAD" ;;
 esac
+case "$url" in
+  */api/v2/status)
+    case "$PAGERDUTY_MODE" in
+      status-unavailable) exit 22 ;;
+      status-malformed) printf '%s' 'PRIVATE_STATUS_SENTINEL' > "$output"; exit 0 ;;
+      status-shared) sed 's|/alertmanager-pagerduty-test/routing-key|/alertmanager-pagerduty/routing-key|' "$ALERTMANAGER_CONFIG" > "$output.yaml" ;;
+      status-old) sed 's|SugarkubePagerDutyIsolatedTest|SugarkubePagerDutyTest|' "$ALERTMANAGER_CONFIG" > "$output.yaml" ;;
+      *) cp "$ALERTMANAGER_CONFIG" "$output.yaml" ;;
+    esac
+    python3 -c 'import json,sys; print(json.dumps({"config":{"original":open(sys.argv[1]).read()}}))' "$output.yaml" > "$output"
+    exit 0
+    ;;
+esac
 mode=$PAGERDUTY_MODE
 case "$url" in */api/v2/silences) mode=$WATCHDOG_SILENCE_MODE ;; esac
 case "$mode" in
@@ -1694,7 +1712,7 @@ printf '%s' "$code"
         - severity="critical"
     - receiver: pagerduty-synthetic-test
       matchers:
-        - alertname="SugarkubePagerDutyTest"
+        - alertname="SugarkubePagerDutyIsolatedTest"
         - environment="staging"
         - cluster="sugarkube-int"
         - severity="critical"
@@ -1713,7 +1731,7 @@ receivers:
   - name: "null"
   - name: pagerduty-synthetic-test
     pagerduty_configs:
-      - routing_key_file: /etc/alertmanager/secrets/alertmanager-pagerduty/routing-key
+      - routing_key_file: /etc/alertmanager/secrets/alertmanager-pagerduty-test/routing-key
         send_resolved: true
   - name: pagerduty-dspace
     pagerduty_configs:
@@ -2149,7 +2167,7 @@ def test_pagerduty_fire_and_resolve_share_labels_and_bound_end_times(tmp_path):
     fire = json.loads((tmp_path / "fire" / "alert-payload").read_text())[0]
     resolve = json.loads((tmp_path / "resolve" / "alert-payload").read_text())[0]
     expected = {
-        "alertname": "SugarkubePagerDutyTest",
+        "alertname": "SugarkubePagerDutyIsolatedTest",
         "environment": "staging",
         "cluster": "sugarkube-int",
         "severity": "critical",
@@ -3620,7 +3638,12 @@ def test_alertmanager_validator_rejects_changed_danielsmith_allowlist(
     else:
         config["route"]["routes"][0]["matchers"][0] = 'alertname=~".*"'
     manifest = tmp_path / f"{environment}-{mutation}.yaml"
-    manifest.write_text(production_alertmanager_fixture(config=config), encoding="utf-8")
+    manifest.write_text(
+        production_alertmanager_fixture(
+            config=config, secrets=yaml_load(values_path)["alertmanager"]["alertmanagerSpec"]["secrets"]
+        ),
+        encoding="utf-8",
+    )
     result = subprocess.run(
         ["ruby", str(ALERTMANAGER_VALIDATOR), environment, "rendered", str(manifest)],
         capture_output=True,
@@ -3629,3 +3652,22 @@ def test_alertmanager_validator_rejects_changed_danielsmith_allowlist(
     )
     assert result.returncode == 16
     assert "DSPACE route matchers are not the exact alert allowlist" in result.stderr
+
+
+@pytest.mark.parametrize("mode", ["status-unavailable", "status-malformed", "status-shared", "status-old"])
+@pytest.mark.parametrize("action", ["fire", "resolve"])
+def test_pagerduty_drill_refuses_unverified_loaded_isolation(tmp_path, mode, action):
+    result, audit = run_helper(tmp_path, "pagerduty-test", action=action, pagerduty_mode=mode)
+    assert result.returncode == 16, result.stderr
+    assert "/api/v2/status" in audit
+    assert "/api/v2/alerts" not in audit
+    assert "PRIVATE_STATUS_SENTINEL" not in result.stdout + result.stderr
+    assert not list(tmp_path.glob("sugarkube-alertmanager-test.*"))
+
+
+@pytest.mark.parametrize("mode", ["missing-pagerduty-test", "empty-pagerduty-test"])
+def test_staging_upgrade_requires_the_test_secret_before_helm(tmp_path, mode):
+    result, audit = run_helper(tmp_path, "upgrade", helm_mode="present", kubectl_mode=mode)
+    assert result.returncode == 15, result.stderr
+    assert "get secret alertmanager-pagerduty-test" in audit
+    assert "helm upgrade" not in audit

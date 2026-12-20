@@ -2,15 +2,18 @@
 # frozen_string_literal: true
 
 require "base64"
+require "json"
 require "yaml"
 
 PD_SECRET = "alertmanager-pagerduty"
+PD_TEST_SECRET = "alertmanager-pagerduty-test"
 HC_SECRET = "alertmanager-healthchecks-watchdog"
 PD_RECEIVER = "pagerduty-synthetic-test"
 DSPACE_RECEIVER = "pagerduty-dspace"
 TOKENPLACE_RECEIVER = "pagerduty-tokenplace"
 HC_RECEIVER = "healthchecks-watchdog"
 PD_PATH = "/etc/alertmanager/secrets/alertmanager-pagerduty/routing-key"
+PD_TEST_PATH = "/etc/alertmanager/secrets/#{PD_TEST_SECRET}/routing-key"
 HC_PATH = "/etc/alertmanager/secrets/alertmanager-healthchecks-watchdog/ping-url"
 def fail_closed(message)
   warn "ERROR: Alertmanager integration structure invalid: #{message} (sensitive values not printed)."
@@ -18,6 +21,44 @@ def fail_closed(message)
 end
 
 environment, mode, *paths = ARGV
+if mode == "loaded-test"
+  fail_closed("expected staging and one loaded status file") unless environment == "staging" && paths.length == 1
+  begin
+    status = JSON.parse(File.read(paths.first, 2 * 1024 * 1024 + 1))
+    config = YAML.safe_load(status.fetch("config").fetch("original"), permitted_classes: [], aliases: false)
+    expected = YAML.safe_load_file(File.expand_path("../clusters/staging/observability/kube-prometheus-stack.values.yaml", __dir__))
+                  .fetch("alertmanager").fetch("config")
+    actual_root, desired_root = [config, expected].map { |value| value.fetch("route") }
+    route_signatures = lambda do |root|
+      root.fetch("routes").map do |child|
+        raise ArgumentError unless !child["continue"] && Array(child["routes"]).empty? &&
+                                   !child.key?("match") && !child.key?("match_re")
+        [child.fetch("receiver"), child.fetch("matchers").sort]
+      end
+    end
+    fail_closed("loaded route does not match the staging allowlist") unless
+      actual_root["receiver"] == "null" && route_signatures.call(actual_root) == route_signatures.call(desired_root)
+    actual_receivers = config.fetch("receivers")
+    fail_closed("unexpected loaded receiver names") unless
+      actual_receivers.map { |receiver| receiver.fetch("name") }.sort ==
+        expected.fetch("receivers").map { |receiver| receiver.fetch("name") }.sort
+    { PD_RECEIVER => PD_TEST_PATH, DSPACE_RECEIVER => PD_PATH }.each do |name, key_file|
+      receiver = actual_receivers.find { |entry| entry["name"] == name }
+      configs = receiver.fetch("pagerduty_configs")
+      fail_closed("loaded test receiver contains another integration") if
+        name == PD_RECEIVER && receiver.keys.sort != %w[name pagerduty_configs]
+      fail_closed("loaded PagerDuty receiver does not use its dedicated file reference") unless
+        configs.length == 1 && configs[0]["routing_key_file"] == key_file &&
+          configs[0]["send_resolved"] == true && !configs[0].key?("routing_key") &&
+          !configs[0].key?("service_key") && !configs[0].key?("service_key_file")
+    end
+  rescue StandardError
+    fail_closed("loaded status is missing or malformed")
+  end
+  puts "Loaded staging PagerDuty file references verified (credential values not accessed)."
+  exit 0
+end
+
 fail_closed("expected environment staging or prod") unless %w[staging prod].include?(environment)
 fail_closed("expected rendered FILE or live ALERTMANAGER_YAML CONFIG_SECRET_YAML") unless
   (mode == "rendered" && paths.length == 1) || (mode == "live" && paths.length == 2)
@@ -35,8 +76,10 @@ end
 ams = documents.select { |d| d.is_a?(Hash) && d["kind"] == "Alertmanager" && d.dig("metadata", "name") == "kube-prometheus-stack-alertmanager" }
 fail_closed("expected exactly one kube-prometheus-stack Alertmanager custom resource") unless ams.length == 1
 expected_secrets = [PD_SECRET, HC_SECRET]
+expected_secrets << PD_TEST_SECRET if environment == "staging"
 unless (ams.first.dig("spec", "secrets") || []) == expected_secrets
-  fail_closed("#{environment} Alertmanager must reference exactly the two expected integration Secrets in order")
+  count = environment == "staging" ? "three" : "two"
+  fail_closed("#{environment} Alertmanager must reference exactly the #{count} expected integration Secrets in order")
 end
 secret = documents.find { |d| d.is_a?(Hash) && d["kind"] == "Secret" && d.dig("metadata", "name") == "alertmanager-kube-prometheus-stack-alertmanager" }
 fail_closed("generated Alertmanager configuration Secret is missing") unless secret
@@ -77,7 +120,8 @@ fail_closed("PagerDuty receiver names changed") unless pd_receivers.map { |x| x[
 pd_receivers.each do |pd|
   fail_closed("PagerDuty receiver is malformed") unless pd.keys.sort == %w[name pagerduty_configs]
   configs = pd["pagerduty_configs"]
-  fail_closed("PagerDuty configuration is malformed") unless configs == [{ "routing_key_file" => PD_PATH, "send_resolved" => true }]
+  key_file = environment == "staging" && pd["name"] == PD_RECEIVER ? PD_TEST_PATH : PD_PATH
+  fail_closed("PagerDuty configuration is malformed") unless configs == [{ "routing_key_file" => key_file, "send_resolved" => true }]
 end
 
 webhook_receivers = receivers.select { |x| x.key?("webhook_configs") }
@@ -96,7 +140,8 @@ else
 end
 label_environment = environment
 cluster = environment == "staging" ? "sugarkube-int" : "sugarkube-prod"
-pd_matchers = ['alertname="SugarkubePagerDutyTest"', "environment=\"#{label_environment}\"",
+pd_alert = environment == "staging" ? "SugarkubePagerDutyIsolatedTest" : "SugarkubePagerDutyTest"
+pd_matchers = ["alertname=\"#{pd_alert}\"", "environment=\"#{label_environment}\"",
                "cluster=\"#{cluster}\"", 'severity="critical"']
 hc_matchers = ['alertname="SugarkubeObservabilityWatchdog"', "environment=\"#{label_environment}\"",
                "cluster=\"#{cluster}\"", 'purpose="observability-watchdog"']
@@ -127,4 +172,4 @@ expected_hc = {
   "group_interval" => "1m", "repeat_interval" => "5m", "continue" => false
 }
 fail_closed("watchdog route is not the exact direct-child allowlist and timing contract") unless hc_route == expected_hc
-warn "Alertmanager two-integration structure verified (credential values not accessed)."
+warn "Alertmanager integration structure verified (credential values not accessed)."

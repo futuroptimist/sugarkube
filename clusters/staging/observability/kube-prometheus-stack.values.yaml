@@ -24,6 +24,7 @@ alertmanager:
     secrets:
       - alertmanager-pagerduty
       - alertmanager-healthchecks-watchdog
+      - alertmanager-pagerduty-test
   config:
     route:
       group_by: null
@@ -46,7 +47,7 @@ alertmanager:
             - severity="critical"
         - receiver: pagerduty-synthetic-test
           matchers:
-            - alertname="SugarkubePagerDutyTest"
+            - alertname="SugarkubePagerDutyIsolatedTest"
             - environment="staging"
             - cluster="sugarkube-int"
             - severity="critical"
@@ -65,7 +66,7 @@ alertmanager:
       - name: "null"
       - name: pagerduty-synthetic-test
         pagerduty_configs:
-          - routing_key_file: /etc/alertmanager/secrets/alertmanager-pagerduty/routing-key
+          - routing_key_file: /etc/alertmanager/secrets/alertmanager-pagerduty-test/routing-key
             send_resolved: true
       - name: pagerduty-dspace
         pagerduty_configs:
