@@ -58,6 +58,31 @@ def staging_image_pin_query(expr: str) -> str:
     return f"({result} and on() (count({complete}) > 0)) {presence}"
 
 
+DSPACE_STAGING_RATIO_SELECTORS = {
+    "5xx error ratio": 'dspace_http_requests_total{environment=~"$environment"}',
+    "DSPACE primary-provider success ratio": (
+        'dspace_dchat_requests_total{environment=~"$environment",provider="tokenplace"}'
+    ),
+    "DSPACE fallback-use ratio": 'dspace_dchat_requests_total{environment=~"$environment"}',
+}
+DSPACE_STAGING_RATIO_DESCRIPTION = " No eligible traffic is shown as NO DATA, not 0%."
+
+
+def staging_dspace_ratio_query(title: str, expr: str) -> str:
+    """Require positive observed traffic without dropping real zero numerators."""
+    selector = DSPACE_STAGING_RATIO_SELECTORS[title]
+    denominator = f"sum(rate({selector}[$__rate_interval]))"
+    old_denominator = denominator
+    if title != "5xx error ratio":
+        old_denominator += (
+            ' or on() (0 * count(dspace_instrumentation_up{environment=~"$environment"} == 1))'
+        )
+    old = f" / clamp_min({old_denominator}, 1e-9)"
+    if expr.count(old) != 1:
+        raise ValueError(f"Unexpected DSPACE ratio denominator: {title}")
+    return expr.replace(old, f" / ({denominator} > 0)", 1)
+
+
 def render(profile: dict[str, object]) -> str:
     source = TEMPLATE.read_text(encoding="utf-8")
     for name in (
@@ -74,6 +99,12 @@ def render(profile: dict[str, object]) -> str:
     if profile["ENVIRONMENT"] == "staging":
         image_pin = next(panel for panel in document["panels"] if panel["id"] == 45)
         image_pin["targets"][0]["expr"] = staging_image_pin_query(image_pin["targets"][0]["expr"])
+        for panel in document["panels"]:
+            title = panel["title"]
+            if title in DSPACE_STAGING_RATIO_SELECTORS:
+                target = panel["targets"][0]
+                target["expr"] = staging_dspace_ratio_query(title, target["expr"])
+                panel["description"] += DSPACE_STAGING_RATIO_DESCRIPTION
     return json.dumps(document, indent=2) + "\n"
 
 

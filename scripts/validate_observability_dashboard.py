@@ -11,7 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.generate_observability_dashboards import PROFILES, render  # noqa: E402
+from scripts.generate_observability_dashboards import (  # noqa: E402
+    PROFILES,
+    render,
+    staging_dspace_ratio_query,
+)
 
 DATASOURCE_UID = "prometheus"
 DASHBOARD_PATH = "/var/lib/grafana/dashboards/sugarkube"
@@ -841,6 +845,8 @@ def _validate_semantics(dashboard: dict) -> None:
         ):
             raise SystemExit(f"ERROR: {title} does not match the visitor journey contract.")
     for title, expected in FIVE_XX_RATIO_EXPRESSIONS.items():
+        if dashboard["uid"] == PROFILES["staging"]["UID"] and title == "5xx error ratio":
+            expected = staging_dspace_ratio_query(title, expected)
         if panel_expression(dashboard, title) != expected:
             raise SystemExit(f"ERROR: {title} must use its request-family-gated 5xx zero contract.")
     chat_panels = [panel_named(dashboard, title) for title in DSPACE_CHAT_PANEL_TITLES]
@@ -933,6 +939,13 @@ def _validate_semantics(dashboard: dict) -> None:
         + DSPACE_HEALTH
         + f")), 1e-9)) {DSPACE_COMPLETE_HEALTH_GATE}"
     )
+    if profile["ENVIRONMENT"] == "staging":
+        expected_primary = staging_dspace_ratio_query(
+            "DSPACE primary-provider success ratio", expected_primary
+        )
+        expected_fallback = staging_dspace_ratio_query(
+            "DSPACE fallback-use ratio", expected_fallback
+        )
     if primary != expected_primary or fallback != expected_fallback:
         raise SystemExit("ERROR: DSPACE ratios must use the complete health-gated contracts.")
     if any(
