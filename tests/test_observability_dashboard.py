@@ -1407,6 +1407,22 @@ def test_5xx_ratio_contract_rejects_wrong_gate_filter_or_unconditional_zero(
         validator._validate_semantics(changed)
 
 
+@pytest.mark.parametrize("drift", ["missing", "duplicate"])
+def test_staging_ratio_generator_rejects_unexpected_denominator(tmp_path, monkeypatch, drift):
+    template = json.loads(TEMPLATE.read_text(encoding="utf-8"))
+    target = panel(template, "5xx error ratio")["targets"][0]
+    expression = target["expr"]
+    if drift == "missing":
+        target["expr"] = expression.replace("1e-9", "1e-8", 1)
+    else:
+        target["expr"] = f"({expression}) or ({expression})"
+    changed_template = tmp_path / "template.json"
+    changed_template.write_text(json.dumps(template), encoding="utf-8")
+    monkeypatch.setattr(generator, "TEMPLATE", changed_template)
+    with pytest.raises(ValueError, match="Unexpected DSPACE ratio denominator: 5xx error ratio"):
+        generator.render(generator.PROFILES["staging"])
+
+
 def test_staging_dspace_ratios_distinguish_idle_from_measured_zero(tmp_path, dashboards):
     promtool = os.environ.get("PROMTOOL") or shutil.which("promtool")
     if not promtool:
