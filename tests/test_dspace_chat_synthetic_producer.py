@@ -585,11 +585,18 @@ def source_repo(tmp_path: Path) -> tuple[Path, str]:
     return source, git("rev-parse", "HEAD", cwd=source)
 
 
-def test_configuration_selects_contracts_and_exact_legacy_coordinate(tmp_path: Path) -> None:
+def test_configuration_selects_contracts_and_exact_current_coordinate(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     value = config(tmp_path)
     path.write_text(json.dumps(value))
-    assert runtime.load_config(path)["providerConfigContract"] == "legacy-no-default-provider-v1"
+    approved = runtime.load_config(path)
+    projection = json.loads(
+        (ROOT / "platform/observability/evidence/dspace-staging-r37.json").read_text()
+    )
+    assert projection["helmRevision"] == 37
+    assert approved["dspaceVersion"] == projection["applicationVersion"]
+    assert approved["dspaceSourceRevision"] == projection["runtimeSourceRevision"]
+    assert approved["providerConfigContract"] == "chat-default-provider-v1"
     for key in ("identityContract", "providerConfigContract", "browserContract"):
         broken = copy.deepcopy(value)
         broken.pop(key)
@@ -606,6 +613,29 @@ def test_configuration_selects_contracts_and_exact_legacy_coordinate(tmp_path: P
     path.write_text(json.dumps(broken))
     with pytest.raises(runtime.Invalid, match="schema"):
         runtime.load_config(path)
+
+
+def test_retained_legacy_contract_requires_its_exact_pair(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    current = config(tmp_path)
+    legacy = {
+        **current,
+        "dspaceVersion": "3.1.1",
+        "dspaceSourceRevision": "22f506e07e0b5abfd0cf756e9c5827c0458fb4b2",
+        "providerConfigContract": "legacy-no-default-provider-v1",
+    }
+    path.write_text(json.dumps(legacy))
+    assert runtime.load_config(path) == legacy
+
+    for wrong in (
+        {**current, "providerConfigContract": legacy["providerConfigContract"]},
+        {**legacy, "providerConfigContract": current["providerConfigContract"]},
+        {**current, "dspaceSourceRevision": legacy["dspaceSourceRevision"]},
+        {**legacy, "dspaceSourceRevision": current["dspaceSourceRevision"]},
+    ):
+        path.write_text(json.dumps(wrong))
+        with pytest.raises(runtime.Invalid, match="provider contract coordinate"):
+            runtime.load_config(path)
 
 
 def test_production_legacy_contract_constants_are_exact() -> None:

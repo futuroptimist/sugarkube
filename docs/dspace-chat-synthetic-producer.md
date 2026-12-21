@@ -10,10 +10,19 @@ The repository owns the wrapper, runtime, bounded metrics consumer, non-secret c
 files, installer, and construction tool. The previous private wrapper SHA
 `5a160f1e4c077c09cda5fec062733cd9b31ed8cbfbc5b7f0779403f4a829e70e` is provenance only; it is
 not a source input and the new wrapper legitimately differs. The runner’s logical source revision is
-the complete DSPACE commit `f14b9e978cff52930c3f8adc1fe96beae6936cef`; the deployed application identity remains
-version `3.1.1`, source `22f506e07e0b5abfd0cf756e9c5827c0458fb4b2`, identity contract
-`build-info-v1`, and explicitly selected provider-config contract
-`legacy-no-default-provider-v1`.
+the complete DSPACE commit `f14b9e978cff52930c3f8adc1fe96beae6936cef`. The runner is separate from
+the existing staging Helm revision 37 application: version `3.1.0`, source
+`aaf6ecdbf30248f2ca3877b623e82ba180d3352a`, identity contract `build-info-v1`, and provider-config
+contract `chat-default-provider-v1` with token.place selected. The version, source, and contract
+must match as a tuple. Retained assets can still select the exact historical `3.1.1` /
+`22f506e07e0b5abfd0cf756e9c5827c0458fb4b2` / `legacy-no-default-provider-v1` tuple for rollback;
+the contracts cannot be interchanged.
+
+This candidate change does not replace the immutable runner, Node runtime, or five-minute timer.
+After separately authorized installation, verify the activated asset and its application tuple,
+then bind the next regular invocation to a fresh successful metric and confirm the existing
+synthetic alert clears. A retained sample, an isolated pass, or this source change alone does not
+prove representative live Chat traffic or complete the release soak.
 
 ### Node runtime ownership
 

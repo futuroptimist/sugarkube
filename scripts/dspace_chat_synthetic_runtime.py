@@ -23,7 +23,11 @@ from pathlib import Path
 SHA = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 INVOCATION = re.compile(r"[0-9a-f]{32}")
-APPROVED = ("3.1.1", "22f506e07e0b5abfd0cf756e9c5827c0458fb4b2")
+# Keep the exact historical pair readable for retained assets.
+PROVIDER_CONTRACT_COORDINATES = {
+    "legacy-no-default-provider-v1": ("3.1.1", "22f506e07e0b5abfd0cf756e9c5827c0458fb4b2"),
+    "chat-default-provider-v1": ("3.1.0", "aaf6ecdbf30248f2ca3877b623e82ba180d3352a"),
+}
 APPROVED_REPOSITORY_IDENTITY = "https://github.com/democratizedspace/dspace.git"
 APPROVED_TOKEN_PLACE_ORIGIN = "https://staging.token.place"
 APPROVED_TOKEN_PLACE_MODEL = "qwen3-8b-instruct"
@@ -115,10 +119,11 @@ def load_config(path: Path) -> dict:
         raise Invalid("service identifier")
     if value["identityContract"] != "build-info-v1":
         raise Invalid("identity contract")
-    if value["providerConfigContract"] != "legacy-no-default-provider-v1":
+    approved = PROVIDER_CONTRACT_COORDINATES.get(value["providerConfigContract"])
+    if approved is None:
         raise Invalid("provider contract must be selected explicitly")
-    if (value["dspaceVersion"], value["dspaceSourceRevision"]) != APPROVED:
-        raise Invalid("legacy provider contract coordinate")
+    if (value["dspaceVersion"], value["dspaceSourceRevision"]) != approved:
+        raise Invalid("provider contract coordinate")
     if value["provider"] != "token-place" or not 1 <= value["timeoutSeconds"] <= 600:
         raise Invalid("provider or timeout")
     if value["dspaceOrigin"] != "https://staging.democratized.space":
