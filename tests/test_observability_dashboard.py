@@ -1410,6 +1410,9 @@ def test_5xx_ratio_contract_rejects_wrong_gate_filter_or_unconditional_zero(
 def test_staging_dspace_ratios_distinguish_idle_from_measured_zero(tmp_path, dashboards):
     promtool = os.environ.get("PROMTOOL") or shutil.which("promtool")
     if not promtool:
+        # TODO: Keep the staging dashboard PromQL fixture runnable in offline test environments.
+        # Root cause: Neither PROMTOOL nor PATH supplies a promtool executable.
+        # Estimated fix: Provide promtool via PROMTOOL or PATH, then rerun this fixture.
         pytest.skip("promtool is required for offline dashboard PromQL evaluation")
     stage = dashboards[0]
     titles = (
