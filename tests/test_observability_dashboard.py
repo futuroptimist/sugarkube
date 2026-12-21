@@ -146,6 +146,20 @@ def test_generator_check_and_outputs_are_deterministic(dashboards):
     panel(staging_with_normalized_pin, "Image-pin agreement")["targets"][0]["expr"] = panel(
         prod, "Image-pin agreement"
     )["targets"][0]["expr"]
+    for title in (
+        "5xx error ratio",
+        "DSPACE primary-provider success ratio",
+        "DSPACE fallback-use ratio",
+    ):
+        target = panel(staging_with_normalized_pin, title)
+        original = panel(prod, title)
+        assert target["description"] == (
+            original["description"] + generator.DSPACE_STAGING_RATIO_DESCRIPTION
+        )
+        target["description"] = original["description"]
+        target["targets"][0]["expr"] = original["targets"][0]["expr"].replace(
+            'provider="openai"', 'provider="tokenplace"'
+        )
     staging_panels = (
         json.dumps(staging_with_normalized_pin["panels"])
         .replace(generator.PROFILES["staging"]["DSPACE_STAGING_EVIDENCE"], "EVIDENCE_LINK")
@@ -1340,6 +1354,13 @@ def test_5xx_ratios_use_request_family_gated_zero_contract(dashboards):
     for document in (template, *dashboards):
         for title, expected in validator.FIVE_XX_RATIO_EXPRESSIONS.items():
             expression = validator.panel_expression(document, title)
+            if document is dashboards[0] and title == "5xx error ratio":
+                expected = expected.replace(
+                    'clamp_min(sum(rate(dspace_http_requests_total{environment=~"$environment"}'
+                    "[$__rate_interval])), 1e-9)",
+                    '(sum(rate(dspace_http_requests_total{environment=~"$environment"}'
+                    "[$__rate_interval])) > 0)",
+                )
             assert expression == expected
             assert " or on() (0 * sum(rate(" in expression
             assert "or vector(0)" not in expression
@@ -1384,6 +1405,121 @@ def test_5xx_ratio_contract_rejects_wrong_gate_filter_or_unconditional_zero(
     target["expr"] = target["expr"].replace(old, new, 1)
     with pytest.raises(SystemExit, match="5xx zero contract|missing data"):
         validator._validate_semantics(changed)
+
+
+@pytest.mark.parametrize("drift", ["missing", "duplicate"])
+def test_staging_ratio_generator_rejects_unexpected_denominator(tmp_path, monkeypatch, drift):
+    template = json.loads(TEMPLATE.read_text(encoding="utf-8"))
+    target = panel(template, "5xx error ratio")["targets"][0]
+    expression = target["expr"]
+    if drift == "missing":
+        target["expr"] = expression.replace("1e-9", "1e-8", 1)
+    else:
+        target["expr"] = f"({expression}) or ({expression})"
+    changed_template = tmp_path / "template.json"
+    changed_template.write_text(json.dumps(template), encoding="utf-8")
+    monkeypatch.setattr(generator, "TEMPLATE", changed_template)
+    with pytest.raises(ValueError, match="Unexpected DSPACE ratio denominator: 5xx error ratio"):
+        generator.render(generator.PROFILES["staging"])
+
+
+def test_staging_dspace_ratios_distinguish_idle_from_measured_zero(tmp_path, dashboards):
+    promtool = os.environ.get("PROMTOOL") or shutil.which("promtool")
+    if not promtool:
+        # TODO: Keep the staging dashboard PromQL fixture runnable in offline test environments.
+        # Root cause: Neither PROMTOOL nor PATH supplies a promtool executable.
+        # Estimated fix: Provide promtool via PROMTOOL or PATH, then rerun this fixture.
+        pytest.skip("promtool is required for offline dashboard PromQL evaluation")
+    stage = dashboards[0]
+    titles = (
+        "5xx error ratio",
+        "DSPACE primary-provider success ratio",
+        "DSPACE fallback-use ratio",
+    )
+    expressions = [
+        validator.panel_expression(stage, title)
+        .replace("$__rate_interval", "2m")
+        .replace("$environment", "staging")
+        for title in titles
+    ]
+
+    def series(metric, values, **labels):
+        return {**_promtool_series(metric, 0, environment="staging", **labels), "values": values}
+
+    health = [
+        series("dspace_release_approved_info", "1x4"),
+        series("dspace_instrumentation_up", "1x4"),
+        series("up", "1x4", namespace="dspace", service="dspace"),
+    ]
+    flat = "0x4"
+    rising = "0+1x4"
+    cases = [
+        ([], (None, None, None)),
+        (
+            [
+                series("dspace_http_requests_total", flat, status_class="2xx"),
+                series(
+                    "dspace_dchat_requests_total", flat, provider="tokenplace", outcome="success"
+                ),
+            ],
+            (None, None, None),
+        ),
+        (
+            [
+                series("dspace_http_requests_total", rising, status_class="2xx"),
+                series(
+                    "dspace_dchat_requests_total", rising, provider="tokenplace", outcome="timeout"
+                ),
+            ],
+            (0, 0, 0),
+        ),
+        (
+            [
+                series("dspace_http_requests_total", rising, status_class="2xx"),
+                series("dspace_http_requests_total", rising, status_class="5xx"),
+                series(
+                    "dspace_dchat_requests_total", rising, provider="tokenplace", outcome="success"
+                ),
+                series(
+                    "dspace_dchat_requests_total",
+                    rising,
+                    provider="tokenplace",
+                    outcome="fallback_used",
+                ),
+            ],
+            (0.5, 0.5, 0.5),
+        ),
+    ]
+    fixture = tmp_path / "staging-dspace-ratios.yml"
+    fixture.write_text(
+        json.dumps(
+            {
+                "rule_files": [],
+                "tests": [
+                    {
+                        "interval": "30s",
+                        "input_series": health + inputs,
+                        "promql_expr_test": [
+                            {
+                                "expr": expr,
+                                "eval_time": "2m",
+                                "exp_samples": (
+                                    [] if result is None else [{"labels": "{}", "value": result}]
+                                ),
+                            }
+                            for expr, result in zip(expressions, outcomes, strict=True)
+                        ],
+                    }
+                    for inputs, outcomes in cases
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [promtool, "test", "rules", str(fixture)], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_query_scoping_and_safe_labels(dashboards):
@@ -1541,7 +1677,7 @@ def test_primary_success_ratio_is_not_inflated_by_fallback_traffic(dashboards):
     assert expected_ratio == 0.5
     for document in dashboards:
         expression = panel(document, "DSPACE primary-provider success ratio")["targets"][0]["expr"]
-        denominator = expression.split("clamp_min(", 1)[1]
+        denominator = expression.split(" / ", 1)[1]
         assert 'outcome!="fallback_used"' not in denominator
 
 
@@ -1631,7 +1767,7 @@ def test_dspace_chat_validator_rejects_each_contract_violation(
         )
     elif mutation == "ratio-contract":
         target = panel(changed, "DSPACE fallback-use ratio")["targets"][0]
-        target["expr"] = target["expr"].replace("1e-9", "1e-8", 1)
+        target["expr"] = target["expr"].replace(" > 0)", " >= 0)", 1)
     else:
         panel(changed, "DSPACE fallback-use ratio")["description"] = "Fallback ratio."
 
