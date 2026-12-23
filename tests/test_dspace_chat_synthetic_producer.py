@@ -5372,3 +5372,39 @@ def test_published_result_uses_only_redacted_reporter_category(
     assert "outcome=published" in output
     assert metric.read_bytes() == b"previous metric\n"
     assert (sibling / "keep").read_text() == "untouched"
+
+
+def test_unfinished_reporter_output_does_not_produce_diagnostic(tmp_path, capsys):
+    pid_path = tmp_path / "reporter-descendant.pid"
+    ready = tmp_path / "reporter-ready"
+    child_script = (
+        "import time; from pathlib import Path; "
+        'print("Error: identity: SECRET_TEST_ONLY", flush=True); '
+        f"Path({str(ready)!r}).touch(); time.sleep(30)"
+    )
+    parent_script = (
+        "import subprocess, sys, time; from pathlib import Path; "
+        f"child = subprocess.Popen([sys.executable, '-c', {child_script!r}], "
+        "stderr=subprocess.DEVNULL); "
+        f"Path({str(pid_path)!r}).write_text(str(child.pid)); "
+        "deadline = time.monotonic() + 2\n"
+        f"while not Path({str(ready)!r}).exists() and time.monotonic() < deadline:\n"
+        "    time.sleep(0.01)\n"
+        f"assert Path({str(ready)!r}).exists()\n"
+        "raise SystemExit(1)"
+    )
+    started = time.monotonic()
+    try:
+        completed, _stderr, metadata = runtime.bounded_stderr_run(
+            [sys.executable, "-S", "-c", parent_script],
+            capture_stdout=True,
+        )
+        assert ready.is_file(), "descendant must have emitted its recognized heading"
+        assert completed.returncode == 1
+        assert time.monotonic() - started < 2 * runtime.STDERR_DRAIN_GRACE_SECONDS + 2
+        assert "stdoutDiagnostic" not in metadata
+        assert "SECRET_TEST_ONLY" not in json.dumps(metadata)
+        assert capsys.readouterr().out == ""
+    finally:
+        if pid_path.exists():
+            os.kill(int(pid_path.read_text()), 9)
