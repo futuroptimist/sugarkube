@@ -1,0 +1,13 @@
+{
+  "id": "2026-12-23-dspace-chat-synthetic-stale-runner",
+  "date": "2026-12-23",
+  "component": "DSPACE staging Chat synthetic producer",
+  "rootCause": "The first scheduled result after installing the refined routing diagnostic from Sugarkube #2955 failed with playwright-routing-relay-model-diagnostic. The retained runner spec SHA-256 1b453fdd1a274efa5a0369ca1a505c2d2dd7c934d0f409f3d01361c9fc510b71 exactly matches DSPACE de3cd854458ec3f2cb767b8e87f83ba29b1fdada, whose direct relay selection fixture reads the model from query parameters. The deployed revision 37 application at aaf6ecdbf30248f2ca3877b623e82ba180d3352a sends the reservation model in a JSON POST body; the old fixture supplies an empty model and rejects it. The runner launcher also differs from the deployed source.",
+  "resolution": "Proposed: pin an independent runner to the exact deployed application source and expected manifest SHA-256 74c6a21306c166052fb3d53a35e736f8cda0c8b02a0ce19f91aab62147107c4e, preserving the exact former modern pair and historical rollback validation. Require frozen offline materialization, exact manifest match, separate installation authorization, a fresh scheduled successful probe, and alert recovery before starting the qualification soak. Live recovery is not yet verified.",
+  "references": [
+    "docs/dspace-chat-synthetic-producer.md",
+    "https://github.com/futuroptimist/sugarkube/pull/2955",
+    "https://github.com/democratizedspace/dspace/commit/de3cd854458ec3f2cb767b8e87f83ba29b1fdada",
+    "https://github.com/democratizedspace/dspace/commit/aaf6ecdbf30248f2ca3877b623e82ba180d3352a"
+  ]
+}

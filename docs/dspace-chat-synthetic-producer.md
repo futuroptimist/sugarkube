@@ -10,7 +10,7 @@ The repository owns the wrapper, runtime, bounded metrics consumer, non-secret c
 files, installer, and construction tool. The previous private wrapper SHA
 `5a160f1e4c077c09cda5fec062733cd9b31ed8cbfbc5b7f0779403f4a829e70e` is provenance only; it is
 not a source input and the new wrapper legitimately differs. The runner’s logical source revision is
-the complete DSPACE commit `f14b9e978cff52930c3f8adc1fe96beae6936cef`. The runner is separate from
+the complete DSPACE commit `aaf6ecdbf30248f2ca3877b623e82ba180d3352a`. This matches the source of
 the existing staging Helm revision 37 application: version `3.1.0`, source
 `aaf6ecdbf30248f2ca3877b623e82ba180d3352a`, identity contract `build-info-v1`, and provider-config
 contract `chat-default-provider-v1` with token.place selected. The version, source, and contract
@@ -18,7 +18,19 @@ must match as a tuple. Retained assets can still select the exact historical `3.
 `22f506e07e0b5abfd0cf756e9c5827c0458fb4b2` / `legacy-no-default-provider-v1` tuple for rollback;
 the contracts cannot be interchanged.
 
-This candidate change does not replace the immutable runner, Node runtime, or five-minute timer.
+The retained runner `f14b9e978cff52930c3f8adc1fe96beae6936cef` used a selection fixture that read
+query parameters, while revision 37 sends the reservation request model in a JSON POST body.
+The revised runner uses the same source as the deployed app and its reservation, dispatch, and
+retrieval contract. Its expected manifest SHA-256 is
+`74c6a21306c166052fb3d53a35e736f8cda0c8b02a0ce19f91aab62147107c4e`. The digest is derived from the nine
+critical source files and the unchanged system browser contract; actual host materialization must
+match before installation. The exact previous runner manifest
+`b0d08bda3cb459ca5576a57b5f1066427b9c1612e6e148ad0a9af1f3caeb57a5` remains approved only as its original
+revision pair for retained rollback; neither the old nor the new digest may be swapped to the
+other revision. The historical legacy runner validation is unchanged.
+
+This candidate changes the configured immutable runner coordinate only, not the Node runtime,
+browser contract, application, or five-minute timer.
 After separately authorized installation, verify the activated asset and its application tuple,
 then bind the next regular invocation to a fresh successful metric and confirm the existing
 synthetic alert clears. A retained sample, an isolated pass, or this source change alone does not
@@ -146,9 +158,9 @@ lockfile, frozen and offline; it never contacts GitHub or resolves new package v
 ```bash
 python3 scripts/install_dspace_chat_synthetic.py materialize \
   --source /absolute/path/to/local/dspace \
-  --revision f14b9e978cff52930c3f8adc1fe96beae6936cef \
+  --revision aaf6ecdbf30248f2ca3877b623e82ba180d3352a \
   --repository-identity https://github.com/democratizedspace/dspace.git \
-  --output /absolute/staging/f14b9e978cff52930c3f8adc1fe96beae6936cef \
+  --output /absolute/staging/aaf6ecdbf30248f2ca3877b623e82ba180d3352a \
   --pnpm /absolute/toolchain/pnpm --pnpm-version 9.0.0 \
   --browser-source-root /absolute/private/target-root
 ```
@@ -197,9 +209,9 @@ root for a non-mutating rehearsal:
 
 ```bash
 python3 scripts/install_dspace_chat_synthetic.py dry-run \
-  --runner-snapshot /absolute/staging/f14b9e978cff52930c3f8adc1fe96beae6936cef
+  --runner-snapshot /absolute/staging/aaf6ecdbf30248f2ca3877b623e82ba180d3352a
 python3 scripts/install_dspace_chat_synthetic.py dry-run --root /tmp/rehearsal-root \
-  --runner-snapshot /absolute/staging/f14b9e978cff52930c3f8adc1fe96beae6936cef
+  --runner-snapshot /absolute/staging/aaf6ecdbf30248f2ca3877b623e82ba180d3352a
 python3 scripts/install_dspace_chat_synthetic.py status --root /tmp/rehearsal-root
 ```
 
@@ -222,7 +234,7 @@ Only after separate approval, invoke apply with the already materialized snapsho
 
 ```bash
 sudo python3 scripts/install_dspace_chat_synthetic.py apply \
-  --runner-snapshot /absolute/staging/f14b9e978cff52930c3f8adc1fe96beae6936cef
+  --runner-snapshot /absolute/staging/aaf6ecdbf30248f2ca3877b623e82ba180d3352a
 ```
 
 Apply validates the source snapshot before any destination mutation, copies it beneath the configured
