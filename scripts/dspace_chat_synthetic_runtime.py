@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import grp
 import hashlib
@@ -980,58 +981,107 @@ def sanitized_diagnostic_excerpt(stderr: bytes) -> str:
     return "[redacted-unrecognized-diagnostic]"
 
 
-def bounded_stderr_run(
-    argv: list[str], **kwargs
-) -> tuple[subprocess.CompletedProcess, bytes, dict]:
-    """Run a child while hashing and discarding stderr beyond a fixed in-memory prefix."""
-    read_fd, write_fd = os.pipe()
-    captured = bytearray()
-    digest = hashlib.sha256()
-    count = 0
-    capture_lock = threading.Lock()
-
-    def drain() -> None:
-        nonlocal count
-        with os.fdopen(read_fd, "rb", closefd=True) as stream:
-            for block in iter(lambda: stream.read(8192), b""):
-                with capture_lock:
-                    count += len(block)
-                    digest.update(block)
-                    remaining = MAX_CHILD_DIAGNOSTIC_BYTES - len(captured)
-                    if remaining > 0:
-                        captured.extend(block[:remaining])
-
-    reader = threading.Thread(target=drain, daemon=True)
-    reader.start()
-    timeout_error = None
-    try:
-        with os.fdopen(write_fd, "wb", closefd=True) as stream:
-            try:
-                completed = subprocess.run(argv, stderr=stream, **kwargs)
-            except subprocess.TimeoutExpired as error:
-                timeout_error = error
-    finally:
-        reader.join(STDERR_DRAIN_GRACE_SECONDS)
-    with capture_lock:
-        capture_complete = not reader.is_alive()
-        captured_snapshot = bytes(captured)
-        count_snapshot = count
-        digest_snapshot = digest.hexdigest()
-    metadata = {
-        "stderrBytes": count_snapshot,
-        "stderrSha256": digest_snapshot,
-        "stderrTruncated": count_snapshot > MAX_CHILD_DIAGNOSTIC_BYTES,
-        "stderrCaptureComplete": capture_complete,
+def sanitized_reporter_diagnostic(stdout: bytes) -> str:
+    """Return a fixed, advisory category from Playwright failure headings, never raw output."""
+    text = stdout.decode("utf-8", errors="replace")
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    labels = {
+        "identity": "[playwright-identity-diagnostic]",
+        "routing/configuration": "[playwright-routing-diagnostic]",
+        "hydration": "[playwright-hydration-diagnostic]",
+        "provider availability": "[playwright-provider-diagnostic]",
+        "secret-safety": "[playwright-secret-safety-diagnostic]",
     }
+    # A numbered failure heading or explicit Error: prefix is evidence of a
+    # failure; the ordinary progress list also contains the same test titles.
+    categories = set()
+    for line in text.splitlines():
+        match = re.match(
+            r"^\s*(?:Error:\s*|\d+\)\s+\[chromium\].*?›\s*)"
+            r"(identity|routing/configuration|hydration|provider availability|secret-safety):",
+            line,
+        )
+        if match:
+            categories.add(labels[match.group(1)])
+    if len(categories) == 1:
+        return next(iter(categories))
+    if categories or re.search(r"(?m)^\s*\d+ failed(?:\s|$)", text):
+        return "[playwright-reporter-failure-diagnostic]"
+    return ""
+
+
+class BoundedDiagnosticStream:
+    """Drain a child pipe while retaining only a fixed prefix or suffix in memory."""
+
+    def __init__(self, *, tail: bool = False) -> None:
+        self.read_fd, self.write_fd = os.pipe()
+        self.captured = bytearray()
+        self.digest = hashlib.sha256()
+        self.count = 0
+        self.lock = threading.Lock()
+        self.tail = tail
+        self.reader = threading.Thread(target=self.drain, daemon=True)
+        self.reader.start()
+
+    def drain(self) -> None:
+        with os.fdopen(self.read_fd, "rb", closefd=True) as stream:
+            for block in iter(lambda: stream.read(8192), b""):
+                with self.lock:
+                    self.count += len(block)
+                    self.digest.update(block)
+                    if self.tail:
+                        self.captured.extend(block)
+                        del self.captured[:-MAX_CHILD_DIAGNOSTIC_BYTES]
+                    else:
+                        remaining = MAX_CHILD_DIAGNOSTIC_BYTES - len(self.captured)
+                        if remaining > 0:
+                            self.captured.extend(block[:remaining])
+
+    def snapshot(self, prefix: str) -> tuple[bytes, dict]:
+        self.reader.join(STDERR_DRAIN_GRACE_SECONDS)
+        with self.lock:
+            return bytes(self.captured), {
+                f"{prefix}Bytes": self.count,
+                f"{prefix}Sha256": self.digest.hexdigest(),
+                f"{prefix}Truncated": self.count > MAX_CHILD_DIAGNOSTIC_BYTES,
+                f"{prefix}CaptureComplete": not self.reader.is_alive(),
+            }
+
+
+def bounded_stderr_run(
+    argv: list[str], *, capture_stdout: bool = False, **kwargs
+) -> tuple[subprocess.CompletedProcess, bytes, dict]:
+    """Drain child stderr and optionally reporter stdout, never logging raw bytes."""
+    stderr = BoundedDiagnosticStream()
+    stdout = None
+    timeout_error = None
+    with contextlib.ExitStack() as stack:
+        error_stream = stack.enter_context(os.fdopen(stderr.write_fd, "wb", closefd=True))
+        if capture_stdout:
+            # The reporter prints failure details at the end of its output.
+            # Keep only a bounded suffix, never an artifact or raw transcript.
+            stdout = BoundedDiagnosticStream(tail=True)
+            kwargs["stdout"] = stack.enter_context(os.fdopen(stdout.write_fd, "wb", closefd=True))
+        try:
+            completed = subprocess.run(argv, stderr=error_stream, **kwargs)
+        except subprocess.TimeoutExpired as error:
+            timeout_error = error
+    captured, metadata = stderr.snapshot("stderr")
+    if stdout is not None:
+        reporter, reporter_metadata = stdout.snapshot("stdout")
+        # Record only the fixed category, not stdout contents, URLs or credentials.
+        if reporter_metadata["stdoutCaptureComplete"]:
+            if reporter_metadata["stdoutTruncated"]:
+                # The first retained line may be partial.
+                reporter = reporter.partition(b"\n")[2]
+            category = sanitized_reporter_diagnostic(reporter)
+            if category:
+                metadata["stdoutDiagnostic"] = category
     if timeout_error is not None:
-        timeout_error.bounded_stderr = captured_snapshot
+        timeout_error.bounded_stderr = captured
         timeout_error.diagnostic_metadata = metadata
         raise timeout_error
-    return (
-        completed,
-        captured_snapshot,
-        metadata,
-    )
+    return completed, captured, metadata
 
 
 def archive_classification(
@@ -1151,7 +1201,7 @@ def run(config: dict) -> int:
                     completed, child_diagnostic, diagnostic_metadata = bounded_stderr_run(
                         ["runuser", "--user", config["serviceAccount"], "--", *argv],
                         cwd=runner,
-                        stdout=subprocess.DEVNULL,
+                        capture_stdout=True,
                         env=child_env,
                         timeout=config["timeoutSeconds"],
                         check=False,
@@ -1240,6 +1290,8 @@ def run(config: dict) -> int:
                 diagnostic = ""
                 if not payload["passed"]:
                     category = sanitized_diagnostic_excerpt(child_diagnostic)
+                    if category in ("", "[redacted-unrecognized-diagnostic]"):
+                        category = diagnostic_metadata.get("stdoutDiagnostic") or category
                     diagnostic = f" diagnostic={category or '[no-child-diagnostic]'}"
                 print(
                     f"invocation={invocation} outcome=published "
