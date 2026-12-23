@@ -1688,7 +1688,7 @@ def prepare_runtime_run(
                 payload = {
                     "schemaVersion": 1,
                     "journey": "chat",
-                    "passed": True,
+                    "passed": result_kind != "failed",
                     "executedAt": executed_at,
                     "runnerRevision": value["runnerRevision"],
                     "transport": "remote",
@@ -1702,7 +1702,7 @@ def prepare_runtime_run(
                 os.replace(temporary, result)
                 if result_kind == "hard-linked":
                     os.link(result, sibling / "shared-result")
-            return subprocess.CompletedProcess(argv, 0)
+            return subprocess.CompletedProcess(argv, int(result_kind == "failed"))
         return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.setattr(runtime.subprocess, "run", fake_run)
@@ -1732,6 +1732,46 @@ def test_runtime_run_uses_minimal_environment_and_cleans_direct_entries(
     assert node_argv[provider_index + 1] == value["provider"] == "token-place"
     assert not (Path(value["resultRoot"]) / f"uid-{os.getuid()}-{'a' * 32}").exists()
     assert (sibling / "keep").read_text() == "untouched"
+
+
+@pytest.mark.parametrize(
+    ("result_kind", "publish_fails", "expected"),
+    [
+        ("failed", False, "diagnostic=[journey-incomplete-diagnostic]"),
+        ("failed", True, "reason=execution-error"),
+        ("valid", False, "child_status=0"),
+    ],
+)
+def test_published_failure_logs_only_an_allowlisted_bounded_token(
+    tmp_path, monkeypatch, capsys, result_kind, publish_fails, expected
+):
+    value, metric, _sibling, _calls = prepare_runtime_run(tmp_path, monkeypatch, result_kind)
+    fake_run = runtime.subprocess.run
+    stderr = (
+        b"journey completion was not confirmed; SECRET_TEST_ONLY https://private.invalid/"
+    )
+    stderr += b"x" * runtime.MAX_CHILD_DIAGNOSTIC_BYTES
+
+    def child(argv, **kwargs):
+        return fake_run(argv, **kwargs), stderr[: runtime.MAX_CHILD_DIAGNOSTIC_BYTES], {}
+
+    def publication(argv, **kwargs):
+        if publish_fails:
+            raise subprocess.CalledProcessError(1, argv)
+        return fake_run(argv, **kwargs)
+
+    monkeypatch.setattr(runtime, "bounded_stderr_run", child)
+    monkeypatch.setattr(runtime.subprocess, "run", publication)
+
+    assert runtime.run(value) == int(result_kind == "failed")
+    output = capsys.readouterr().out
+    assert expected in output
+    assert ("outcome=published" in output) is not publish_fails
+    assert ("diagnostic=" in output) is (result_kind == "failed" and not publish_fails)
+    assert "SECRET_TEST_ONLY" not in output and "private.invalid" not in output
+    assert len(output) < 512
+    assert metric.read_bytes() == b"previous metric\n"
+    assert not (Path(value["resultRoot"]) / f"uid-{os.getuid()}-{'a' * 32}").exists()
 
 
 def test_runtime_child_path_resolves_nested_node_without_inheriting_caller_path(

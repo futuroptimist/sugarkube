@@ -1235,9 +1235,15 @@ def run(config: dict) -> int:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
+                # Only the fixed allowlist token survives a published failure.
+                # Never report the raw stderr or attach evidence to a success.
+                diagnostic = ""
+                if not payload["passed"]:
+                    category = sanitized_diagnostic_excerpt(child_diagnostic)
+                    diagnostic = f" diagnostic={category or '[no-child-diagnostic]'}"
                 print(
                     f"invocation={invocation} outcome=published "
-                    f"child_status={completed.returncode} start={started} end={ended}"
+                    f"child_status={completed.returncode} start={started} end={ended}{diagnostic}"
                 )
                 return 0 if completed.returncode == 0 else 1
             except Invalid as error:
