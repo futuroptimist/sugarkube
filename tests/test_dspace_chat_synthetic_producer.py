@@ -1723,6 +1723,10 @@ def test_runtime_run_uses_minimal_environment_and_cleans_direct_entries(
     )
     assert child["env"]["PLAYWRIGHT_BROWSERS_PATH"].endswith("playwright-browser")
     assert child["env"]["PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD"] == "1"
+    assert child["stdout"].closed and child["stderr"].closed
+    publisher = next(call for call in calls if "--result" in call["argv"])
+    assert publisher["stdout"] is subprocess.DEVNULL
+    assert publisher["stderr"] is subprocess.DEVNULL
     assert "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" not in child["env"]
     separator = child["argv"].index("--")
     node_argv = child["argv"][separator + 1 :]
@@ -2491,7 +2495,10 @@ def test_wrapper_safety() -> None:
     wrapper = (ROOT / "scripts/dspace_chat_synthetic_wrapper.sh").read_text()
     assert "set +x\nset -Eeuo pipefail\numask 077\nexport PYTHONDONTWRITEBYTECODE=1" in wrapper
     source = (ROOT / "scripts/dspace_chat_synthetic_runtime.py").read_text()
-    assert source.count("subprocess.DEVNULL") >= 4
+    # The child stdout is now drained privately, not inherited or logged.
+    assert source.count("subprocess.DEVNULL") >= 3
+    assert "capture_stdout=True" in source
+    assert 'kwargs["stdout"] = stack.enter_context(os.fdopen(stdout.write_fd' in source
 
 
 @pytest.mark.parametrize("condition", ["wrong-head", "dirty", "missing-object", "identity"])
@@ -5272,3 +5279,96 @@ def test_runner_local_browser_requires_explicitly_validated_node_coordinate(
 
     with pytest.raises(runtime.Invalid, match="validated Node coordinate"):
         runtime.validate_browser_contract(config, tmp_path, node_executable=None)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            b"  1) [chromium] > path:1:1 > identity: build drift\n".replace(b">", "›".encode()),
+            "[playwright-identity-diagnostic]",
+        ),
+        (
+            b"\x1b[31mError: routing/configuration: provider drift\x1b[0m",
+            "[playwright-routing-diagnostic]",
+        ),
+        (b"Error: hydration: page not ready", "[playwright-hydration-diagnostic]"),
+        (b"Error: provider availability: request failed", "[playwright-provider-diagnostic]"),
+        (b"Error: secret-safety: test failed", "[playwright-secret-safety-diagnostic]"),
+        (
+            b"Error: identity: drift\nError: hydration: timed out\n",
+            "[playwright-reporter-failure-diagnostic]",
+        ),
+        (b"  1 failed\n", "[playwright-reporter-failure-diagnostic]"),
+        (b"  x 1 [chromium] identity: ordinary progress\n", ""),
+        (b"secret test fixture https://private.invalid/\n", ""),
+        (b"", ""),
+    ],
+)
+def test_reporter_diagnostic_only_identifies_failure_headings(raw, expected):
+    assert runtime.sanitized_reporter_diagnostic(raw) == expected
+
+
+def test_bounded_reporter_capture_keeps_tail_without_leaking_bytes(capsys):
+    snippet = b"\nError: hydration: SECRET_TEST_ONLY https://private.invalid/\n"
+    completed, stderr, metadata = runtime.bounded_stderr_run(
+        [
+            sys.executable,
+            "-S",
+            "-c",
+            (
+                "import sys; "
+                f"sys.stdout.buffer.write(b'x' * {runtime.MAX_CHILD_DIAGNOSTIC_BYTES * 3} + {snippet!r}); "
+                "sys.stderr.buffer.write(b'ordinary stderr'); raise SystemExit(1)"
+            ),
+        ],
+        capture_stdout=True,
+    )
+    assert completed.returncode == 1
+    assert stderr == b"ordinary stderr"
+    assert metadata["stdoutDiagnostic"] == "[playwright-hydration-diagnostic]"
+    assert "SECRET_TEST_ONLY" not in json.dumps(metadata)
+    assert "private.invalid" not in json.dumps(metadata)
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    ("kind", "stderr", "reporter", "expected"),
+    [
+        ("failed", b"", "[playwright-routing-diagnostic]", "[playwright-routing-diagnostic]"),
+        (
+            "failed",
+            b"ordinary stderr",
+            "[playwright-reporter-failure-diagnostic]",
+            "[playwright-reporter-failure-diagnostic]",
+        ),
+        (
+            "failed",
+            b"browser.launch: failed to launch",
+            "[playwright-routing-diagnostic]",
+            "[browser-executable-launch-diagnostic]",
+        ),
+        ("failed", b"", "", "[no-child-diagnostic]"),
+        ("valid", b"", "[playwright-hydration-diagnostic]", ""),
+    ],
+)
+def test_published_result_uses_only_redacted_reporter_category(
+    tmp_path, monkeypatch, capsys, kind, stderr, reporter, expected
+):
+    value, metric, sibling, _calls = prepare_runtime_run(tmp_path, monkeypatch, kind)
+    fake_run = runtime.subprocess.run
+
+    def child(argv, **kwargs):
+        assert kwargs["capture_stdout"] is True
+        return fake_run(argv, **kwargs), stderr, {"stdoutDiagnostic": reporter}
+
+    monkeypatch.setattr(runtime, "bounded_stderr_run", child)
+    assert runtime.run(value) == int(kind == "failed")
+    output = capsys.readouterr().out
+    if expected:
+        assert f"diagnostic={expected}" in output
+    else:
+        assert "diagnostic=" not in output
+    assert "outcome=published" in output
+    assert metric.read_bytes() == b"previous metric\n"
+    assert (sibling / "keep").read_text() == "untouched"
