@@ -5309,6 +5309,83 @@ def test_reporter_diagnostic_only_identifies_failure_headings(raw, expected):
     assert runtime.sanitized_reporter_diagnostic(raw) == expected
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            "  1) [chromium] › remote-chat-smoke.spec.ts:1:1 › remote smoke › "
+            "routing/configuration and submission: approved default journey",
+            "default-journey",
+        ),
+        (
+            "  1) [chromium] › remote-chat-smoke.spec.ts:1:1 › remote smoke › "
+            "routing/configuration: OpenAI remains discoverable and key-gated",
+            "openai-key-gate",
+        ),
+        (
+            "  1) [chromium] › remote-chat-smoke.spec.ts:1:1 › "
+            "routing/configuration and submission: approved default journey\n"
+            "    \x1b[31mError: routing/configuration: encrypted dispatch model drift\x1b[0m",
+            "relay-model",
+        ),
+        ("Error: LIVE_DEFAULT_PROVIDER_DISAGREEMENT", "default-provider"),
+        ("Error: routing/configuration: /chat origin drift", "chat-origin"),
+        ("Error: routing/configuration: /config.json origin drift", "config-origin"),
+        ("Error: routing/configuration: token.place configured model drift", "config-model"),
+        (
+            "Error: routing/configuration: token.place reservation handoff mismatch",
+            "relay-reservation",
+        ),
+        ("Error: routing/configuration: blocked unmatched provider transport", "relay-transport"),
+        (
+            "Error: routing/configuration: encrypted dispatch could not be verified",
+            "relay-dispatch",
+        ),
+        ("Error: routing/configuration: OpenAI key gate", "openai-key-gate"),
+        (
+            "Error: routing/configuration: encrypted dispatch model drift SECRET_TEST_ONLY",
+            "",
+        ),
+        (
+            "Error: routing/configuration: token.place model drift\n"
+            "Error: routing/configuration: OpenAI key gate",
+            "",
+        ),
+        (
+            "1) [chromium] › routing/configuration and submission: approved default journey\n"
+            "2) [chromium] › routing/configuration: OpenAI remains discoverable and key-gated",
+            "",
+        ),
+        (
+            "1) [chromium] › routing/configuration and submission: approved default journey\n"
+            "Error: hydration: timed out",
+            None,
+        ),
+    ],
+)
+def test_reporter_routing_details_are_fixed_and_unambiguous(raw, expected):
+    diagnostic = runtime.sanitized_reporter_diagnostic(raw.encode())
+    if expected is None:
+        assert diagnostic == "[playwright-reporter-failure-diagnostic]"
+    elif expected == "":
+        assert diagnostic == "[playwright-routing-diagnostic]"
+    else:
+        assert diagnostic == f"[playwright-routing-{expected}-diagnostic]"
+    assert "SECRET_TEST_ONLY" not in diagnostic
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "  x 1 [chromium] › routing/configuration and submission: approved default journey",
+        "    routing/configuration: OpenAI remains discoverable and key-gated",
+        "received: Error: routing/configuration: token.place model drift",
+    ],
+)
+def test_routing_progress_and_received_values_are_not_failure_evidence(raw):
+    assert runtime.sanitized_reporter_diagnostic(raw.encode()) == ""
+
+
 def test_bounded_reporter_capture_keeps_tail_without_leaking_bytes(capsys):
     snippet = b"\nError: hydration: SECRET_TEST_ONLY https://private.invalid/\n"
     completed, stderr, metadata = runtime.bounded_stderr_run(
@@ -5336,6 +5413,12 @@ def test_bounded_reporter_capture_keeps_tail_without_leaking_bytes(capsys):
     ("kind", "stderr", "reporter", "expected"),
     [
         ("failed", b"", "[playwright-routing-diagnostic]", "[playwright-routing-diagnostic]"),
+        (
+            "failed",
+            b"",
+            "[playwright-routing-openai-key-gate-diagnostic]",
+            "[playwright-routing-openai-key-gate-diagnostic]",
+        ),
         (
             "failed",
             b"ordinary stderr",

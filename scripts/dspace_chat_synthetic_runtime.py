@@ -992,10 +992,49 @@ def sanitized_reporter_diagnostic(stdout: bytes) -> str:
         "provider availability": "[playwright-provider-diagnostic]",
         "secret-safety": "[playwright-secret-safety-diagnostic]",
     }
+    # Fixed static assertions and titles from the remote Chat smoke contract.
+    # Do not emit assertion arguments, received values, or unrecognized titles.
+    routing_assertions = {
+        "routing/configuration: /chat origin drift": "chat-origin",
+        "routing/configuration: /build-info.json origin drift": "identity-origin",
+        "routing/configuration: /build-meta.json origin drift": "identity-origin",
+        "routing/configuration: /config.json origin drift": "config-origin",
+        "routing/configuration: default provider drift": "default-provider",
+        "LIVE_DEFAULT_PROVIDER_DISAGREEMENT": "default-provider",
+        "routing/configuration: token.place configured origin drift": "config-origin",
+        "routing/configuration: token.place configured model drift": "config-model",
+        "routing/configuration: token.place origin drift": "relay-origin",
+        "routing/configuration: token.place model drift": "relay-model",
+        "routing/configuration: encrypted dispatch model drift": "relay-model",
+        "routing/configuration: encrypted dispatch could not be verified": "relay-dispatch",
+        "routing/configuration: token.place reservation identity missing": "relay-reservation",
+        "routing/configuration: token.place reservation handoff mismatch": "relay-reservation",
+        "routing/configuration: blocked unmatched provider transport": "relay-transport",
+        "routing/configuration: unexpected token.place proxy operation": "relay-transport",
+        "routing/configuration: unexpected chat proxy request": "relay-transport",
+        "routing/configuration: OpenAI key gate": "openai-key-gate",
+    }
+    routing_titles = {
+        "routing/configuration and submission: approved default journey": "default-journey",
+        "routing/configuration: OpenAI remains discoverable and key-gated": "openai-key-gate",
+    }
     # A numbered failure heading or explicit Error: prefix is evidence of a
     # failure; the ordinary progress list also contains the same test titles.
     categories = set()
+    assertions = set()
+    titles = set()
     for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("Error:"):
+            assertion = routing_assertions.get(stripped.removeprefix("Error:").strip())
+            if assertion is not None:
+                categories.add(labels["routing/configuration"])
+                assertions.add(assertion)
+        if re.match(r"^\d+\)\s+\[chromium\]", stripped):
+            title = routing_titles.get(stripped.rsplit("›", 1)[-1].strip())
+            if title is not None:
+                categories.add(labels["routing/configuration"])
+                titles.add(title)
         match = re.match(
             r"^\s*(?:Error:\s*|\d+\)\s+\[chromium\].*?›\s*)"
             r"(identity|routing/configuration|hydration|provider availability|secret-safety):",
@@ -1004,7 +1043,15 @@ def sanitized_reporter_diagnostic(stdout: bytes) -> str:
         if match:
             categories.add(labels[match.group(1)])
     if len(categories) == 1:
-        return next(iter(categories))
+        category = next(iter(categories))
+        if category == labels["routing/configuration"]:
+            # Distinct failing titles or conflicting assertions cannot identify
+            # one failure. An exact assertion outranks its own test heading.
+            if len(titles) <= 1 and len(assertions) == 1:
+                return f"[playwright-routing-{next(iter(assertions))}-diagnostic]"
+            if not assertions and len(titles) == 1:
+                return f"[playwright-routing-{next(iter(titles))}-diagnostic]"
+        return category
     if categories or re.search(r"(?m)^\s*\d+ failed(?:\s|$)", text):
         return "[playwright-reporter-failure-diagnostic]"
     return ""
