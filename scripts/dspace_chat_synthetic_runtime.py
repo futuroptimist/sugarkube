@@ -992,10 +992,62 @@ def sanitized_reporter_diagnostic(stdout: bytes) -> str:
         "provider availability": "[playwright-provider-diagnostic]",
         "secret-safety": "[playwright-secret-safety-diagnostic]",
     }
+    # Fixed static assertions and titles from the remote Chat smoke contract.
+    # Do not emit assertion arguments, received values, or unrecognized titles.
+    routing_assertions = {
+        "routing/configuration: /chat origin drift": "chat-origin",
+        "routing/configuration: /build-info.json origin drift": "identity-origin",
+        "routing/configuration: /build-meta.json origin drift": "identity-origin",
+        "routing/configuration: /config.json origin drift": "config-origin",
+        "routing/configuration: default provider drift": "default-provider",
+        "LIVE_DEFAULT_PROVIDER_DISAGREEMENT": "default-provider",
+        "routing/configuration: token.place configured origin drift": "config-origin",
+        "routing/configuration: token.place configured model drift": "config-model",
+        "routing/configuration: token.place origin drift": "relay-origin",
+        "routing/configuration: token.place model drift": "relay-model",
+        "routing/configuration: encrypted dispatch model drift": "relay-model",
+        "routing/configuration: encrypted dispatch could not be verified": "relay-dispatch",
+        "routing/configuration: token.place reservation identity missing": "relay-reservation",
+        "routing/configuration: token.place reservation handoff mismatch": "relay-reservation",
+        "routing/configuration: blocked unmatched provider transport": "relay-transport",
+        "routing/configuration: unexpected token.place proxy operation": "relay-transport",
+        "routing/configuration: unexpected chat proxy request": "relay-transport",
+        "routing/configuration: OpenAI key gate": "openai-key-gate",
+    }
+    routing_titles = {
+        "routing/configuration and submission: approved default journey": "default-journey",
+        "routing/configuration: OpenAI remains discoverable and key-gated": "openai-key-gate",
+    }
     # A numbered failure heading or explicit Error: prefix is evidence of a
     # failure; the ordinary progress list also contains the same test titles.
     categories = set()
+    assertions = set()
+    titles = set()
+    ambiguous_routing = False
+    heading_count = 0
+    assertion_before_heading = False
     for line in text.splitlines():
+        stripped = line.strip()
+        assertion = None
+        title = None
+        if stripped.startswith("Error:"):
+            assertion = routing_assertions.get(stripped.removeprefix("Error:").strip())
+            if assertion is not None:
+                categories.add(labels["routing/configuration"])
+                assertions.add(assertion)
+                if heading_count == 0:
+                    assertion_before_heading = True
+        if re.match(r"^\d+\)\s+\[chromium\]", stripped):
+            heading_count += 1
+            # List reporters can append terminal-width horizontal padding.
+            heading = re.sub(r"[ \t─]+$", "", stripped.rsplit("›", 1)[-1].lstrip())
+            title = routing_titles.get(heading)
+            if title is not None:
+                categories.add(labels["routing/configuration"])
+                titles.add(title)
+            elif heading.startswith("routing/configuration and submission:"):
+                categories.add(labels["routing/configuration"])
+                ambiguous_routing = True
         match = re.match(
             r"^\s*(?:Error:\s*|\d+\)\s+\[chromium\].*?›\s*)"
             r"(identity|routing/configuration|hydration|provider availability|secret-safety):",
@@ -1003,8 +1055,28 @@ def sanitized_reporter_diagnostic(stdout: bytes) -> str:
         )
         if match:
             categories.add(labels[match.group(1)])
+            if match.group(1) == "routing/configuration" and assertion is None and title is None:
+                # Unrecognized routing evidence can come from another failed
+                # assertion or attempt. It must not be hidden by a known detail.
+                ambiguous_routing = True
     if len(categories) == 1:
-        return next(iter(categories))
+        category = next(iter(categories))
+        multiple_failures = heading_count > 1 or bool(
+            re.search(r"(?m)^\s*(?:[2-9]|[1-9]\d+) failed(?:\s|$)", text)
+        )
+        if (
+            category == labels["routing/configuration"]
+            and not ambiguous_routing
+            and not multiple_failures
+            and not (heading_count and assertion_before_heading)
+        ):
+            # A tail can start in an earlier failure section. An exact
+            # assertion outranks a title only when its heading precedes it.
+            if len(titles) <= 1 and len(assertions) == 1:
+                return f"[playwright-routing-{next(iter(assertions))}-diagnostic]"
+            if not assertions and len(titles) == 1:
+                return f"[playwright-routing-{next(iter(titles))}-diagnostic]"
+        return category
     if categories or re.search(r"(?m)^\s*\d+ failed(?:\s|$)", text):
         return "[playwright-reporter-failure-diagnostic]"
     return ""
