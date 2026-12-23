@@ -5328,6 +5328,26 @@ def test_reporter_diagnostic_only_identifies_failure_headings(raw, expected):
             "    \x1b[31mError: routing/configuration: encrypted dispatch model drift\x1b[0m",
             "relay-model",
         ),
+        (
+            "1) [chromium] › remote-chat-smoke.spec.ts:1:1 › "
+            "routing/configuration: OpenAI remains discoverable and key-gated ──────",
+            "openai-key-gate",
+        ),
+        (
+            "1) [chromium] › routing/configuration and submission: approved default journey ─────",
+            "default-journey",
+        ),
+        (
+            "1) [chromium] › routing/configuration and submission: approved default journey ────\n"
+            "2) [chromium] › routing/configuration: OpenAI remains discoverable and key-gated ────\n"
+            "Error: routing/configuration: OpenAI key gate",
+            "",
+        ),
+        (
+            "1) [chromium] › routing/configuration and submission: unexpected title ────\n"
+            "Error: routing/configuration: OpenAI key gate",
+            "",
+        ),
         ("Error: LIVE_DEFAULT_PROVIDER_DISAGREEMENT", "default-provider"),
         ("Error: routing/configuration: /chat origin drift", "chat-origin"),
         ("Error: routing/configuration: /config.json origin drift", "config-origin"),
@@ -5342,6 +5362,26 @@ def test_reporter_diagnostic_only_identifies_failure_headings(raw, expected):
             "relay-dispatch",
         ),
         ("Error: routing/configuration: OpenAI key gate", "openai-key-gate"),
+        (
+            "Error: routing/configuration: token.place URL is malformed\n"
+            "Error: routing/configuration: token.place configured model drift",
+            "",
+        ),
+        (
+            "Error: routing/configuration: token.place configured model drift\n"
+            "Error: routing/configuration: token.place URL is malformed SECRET_TEST_ONLY",
+            "",
+        ),
+        (
+            "1) [chromium] › routing/configuration: OpenAI remains discoverable and key-gated\n"
+            "Error: routing/configuration: unrecognized assertion",
+            "",
+        ),
+        (
+            "1) [chromium] › routing/configuration: unexpected test title\n"
+            "Error: routing/configuration: token.place configured model drift",
+            "",
+        ),
         (
             "Error: routing/configuration: encrypted dispatch model drift SECRET_TEST_ONLY",
             "",

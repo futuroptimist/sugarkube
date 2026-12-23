@@ -1023,18 +1023,26 @@ def sanitized_reporter_diagnostic(stdout: bytes) -> str:
     categories = set()
     assertions = set()
     titles = set()
+    ambiguous_routing = False
     for line in text.splitlines():
         stripped = line.strip()
+        assertion = None
+        title = None
         if stripped.startswith("Error:"):
             assertion = routing_assertions.get(stripped.removeprefix("Error:").strip())
             if assertion is not None:
                 categories.add(labels["routing/configuration"])
                 assertions.add(assertion)
         if re.match(r"^\d+\)\s+\[chromium\]", stripped):
-            title = routing_titles.get(stripped.rsplit("›", 1)[-1].strip())
+            # List reporters can append terminal-width horizontal padding.
+            heading = re.sub(r"[ \t─]+$", "", stripped.rsplit("›", 1)[-1].lstrip())
+            title = routing_titles.get(heading)
             if title is not None:
                 categories.add(labels["routing/configuration"])
                 titles.add(title)
+            elif heading.startswith("routing/configuration and submission:"):
+                categories.add(labels["routing/configuration"])
+                ambiguous_routing = True
         match = re.match(
             r"^\s*(?:Error:\s*|\d+\)\s+\[chromium\].*?›\s*)"
             r"(identity|routing/configuration|hydration|provider availability|secret-safety):",
@@ -1042,9 +1050,13 @@ def sanitized_reporter_diagnostic(stdout: bytes) -> str:
         )
         if match:
             categories.add(labels[match.group(1)])
+            if match.group(1) == "routing/configuration" and assertion is None and title is None:
+                # Unrecognized routing evidence can come from another failed
+                # assertion or attempt. It must not be hidden by a known detail.
+                ambiguous_routing = True
     if len(categories) == 1:
         category = next(iter(categories))
-        if category == labels["routing/configuration"]:
+        if category == labels["routing/configuration"] and not ambiguous_routing:
             # Distinct failing titles or conflicting assertions cannot identify
             # one failure. An exact assertion outranks its own test heading.
             if len(titles) <= 1 and len(assertions) == 1:
