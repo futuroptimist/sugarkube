@@ -5348,6 +5348,31 @@ def test_reporter_diagnostic_only_identifies_failure_headings(raw, expected):
             "Error: routing/configuration: OpenAI key gate",
             "",
         ),
+        (
+            "Error: routing/configuration: encrypted dispatch model drift\n"
+            "2) [chromium] › routing/configuration: OpenAI remains discoverable and key-gated\n"
+            "  2 failed",
+            "",
+        ),
+        (
+            "Error: routing/configuration: encrypted dispatch model drift\n"
+            "1) [chromium] › routing/configuration: OpenAI remains discoverable and key-gated",
+            "",
+        ),
+        (
+            "Error: routing/configuration: encrypted dispatch model drift\n  2 failed",
+            "",
+        ),
+        (
+            "1) [chromium] › routing/configuration: OpenAI remains discoverable and key-gated\n"
+            "2) [chromium] › an unrecognized failure\n"
+            "Error: routing/configuration: OpenAI key gate",
+            "",
+        ),
+        (
+            "Error: routing/configuration: encrypted dispatch model drift\n  1 failed",
+            "relay-model",
+        ),
         ("Error: LIVE_DEFAULT_PROVIDER_DISAGREEMENT", "default-provider"),
         ("Error: routing/configuration: /chat origin drift", "chat-origin"),
         ("Error: routing/configuration: /config.json origin drift", "config-origin"),

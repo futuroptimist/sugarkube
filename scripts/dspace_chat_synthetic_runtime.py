@@ -1024,6 +1024,8 @@ def sanitized_reporter_diagnostic(stdout: bytes) -> str:
     assertions = set()
     titles = set()
     ambiguous_routing = False
+    heading_count = 0
+    assertion_before_heading = False
     for line in text.splitlines():
         stripped = line.strip()
         assertion = None
@@ -1033,7 +1035,10 @@ def sanitized_reporter_diagnostic(stdout: bytes) -> str:
             if assertion is not None:
                 categories.add(labels["routing/configuration"])
                 assertions.add(assertion)
+                if heading_count == 0:
+                    assertion_before_heading = True
         if re.match(r"^\d+\)\s+\[chromium\]", stripped):
+            heading_count += 1
             # List reporters can append terminal-width horizontal padding.
             heading = re.sub(r"[ \t─]+$", "", stripped.rsplit("›", 1)[-1].lstrip())
             title = routing_titles.get(heading)
@@ -1056,9 +1061,17 @@ def sanitized_reporter_diagnostic(stdout: bytes) -> str:
                 ambiguous_routing = True
     if len(categories) == 1:
         category = next(iter(categories))
-        if category == labels["routing/configuration"] and not ambiguous_routing:
-            # Distinct failing titles or conflicting assertions cannot identify
-            # one failure. An exact assertion outranks its own test heading.
+        multiple_failures = heading_count > 1 or bool(
+            re.search(r"(?m)^\s*(?:[2-9]|[1-9]\d+) failed(?:\s|$)", text)
+        )
+        if (
+            category == labels["routing/configuration"]
+            and not ambiguous_routing
+            and not multiple_failures
+            and not (heading_count and assertion_before_heading)
+        ):
+            # A tail can start in an earlier failure section. An exact
+            # assertion outranks a title only when its heading precedes it.
             if len(titles) <= 1 and len(assertions) == 1:
                 return f"[playwright-routing-{next(iter(assertions))}-diagnostic]"
             if not assertions and len(titles) == 1:
