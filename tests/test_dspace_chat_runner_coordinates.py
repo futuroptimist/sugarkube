@@ -58,7 +58,7 @@ def write_asset_manifest(path: Path, hashes: dict[str, str], *, legacy: bool = F
 
 def staged_with_revision(
     tmp_path: Path,
-    revision: str,
+    revision: object,
     manifest_sha: str | None,
     *,
     legacy: bool = False,
@@ -147,6 +147,27 @@ def test_retained_modern_runner_pairs_cannot_be_missing_swapped_or_unrelated(
 
     with pytest.raises(ValueError, match="unapproved runner revision"):
         installer.validate_retained_asset(staged)
+
+
+@pytest.mark.parametrize(
+    "revision",
+    [
+        None,
+        [installer.CURRENT_RUNNER_REVISION],
+        {"revision": installer.CURRENT_RUNNER_REVISION},
+        42,
+        True,
+    ],
+    ids=["null", "array", "object", "number", "boolean"],
+)
+def test_nonstring_runner_revision_is_rejected_even_with_exact_manifest(
+    tmp_path: Path, revision: object
+) -> None:
+    staged = staged_with_revision(tmp_path, revision, installer.CURRENT_RUNNER_MANIFEST_SHA256)
+
+    for validate in (installer.validate_retained_asset, installer.validate_current_candidate):
+        with pytest.raises(ValueError, match="unapproved runner revision"):
+            validate(staged)
 
 
 def test_materialize_cli_default_revision_is_the_current_coordinate(
