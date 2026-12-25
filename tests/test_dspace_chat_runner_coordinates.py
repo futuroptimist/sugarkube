@@ -58,7 +58,7 @@ def write_asset_manifest(path: Path, hashes: dict[str, str], *, legacy: bool = F
 
 def staged_with_revision(
     tmp_path: Path,
-    revision: str,
+    revision: object,
     manifest_sha: str | None,
     *,
     legacy: bool = False,
@@ -83,24 +83,37 @@ def staged_with_revision(
 
 def test_config_and_installer_constants_match_the_exact_new_coordinate() -> None:
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
-    assert installer.CURRENT_RUNNER_REVISION == "aaf6ecdbf30248f2ca3877b623e82ba180d3352a"
+    assert installer.CURRENT_RUNNER_REVISION == "d5efb6df872317b0f654c5baf25b8fac29023c99"
     assert installer.CURRENT_RUNNER_MANIFEST_SHA256 == (
-        "74c6a21306c166052fb3d53a35e736f8cda0c8b02a0ce19f91aab62147107c4e"
+        "3bad2a45e9449dc21e97e873f057e0ab242cb2e06cee44d34fa73d19577ff527"
     )
     assert config["runnerRevision"] == installer.CURRENT_RUNNER_REVISION
     assert config["runnerManifestSha256"] == installer.CURRENT_RUNNER_MANIFEST_SHA256
+    assert config["dspaceVersion"] == "3.1.0"
+    assert config["dspaceSourceRevision"] == "aaf6ecdbf30248f2ca3877b623e82ba180d3352a"
+    assert config["runnerRevision"] != config["dspaceSourceRevision"]
 
 
-def test_previous_revision_with_exact_manifest_remains_approved_for_retained_rollback(
-    tmp_path: Path,
-) -> None:
-    assert installer.PREVIOUS_RUNNER_REVISION == "f14b9e978cff52930c3f8adc1fe96beae6936cef"
-    assert installer.PREVIOUS_RUNNER_MANIFEST_SHA256 == (
+# Pin the accepted retained pairs independently of the implementation mapping.
+RETAINED_RUNNER_PAIRS = {
+    "aaf6ecdbf30248f2ca3877b623e82ba180d3352a": (
+        "74c6a21306c166052fb3d53a35e736f8cda0c8b02a0ce19f91aab62147107c4e"
+    ),
+    "f14b9e978cff52930c3f8adc1fe96beae6936cef": (
         "b0d08bda3cb459ca5576a57b5f1066427b9c1612e6e148ad0a9af1f3caeb57a5"
-    )
-    staged = staged_with_revision(
-        tmp_path, installer.PREVIOUS_RUNNER_REVISION, installer.PREVIOUS_RUNNER_MANIFEST_SHA256
-    )
+    ),
+}
+
+
+def test_retained_coordinate_allowlist_is_exact() -> None:
+    assert installer.RETAINED_RUNNER_MANIFESTS == RETAINED_RUNNER_PAIRS
+
+
+@pytest.mark.parametrize(("revision", "manifest_sha"), RETAINED_RUNNER_PAIRS.items())
+def test_previous_revision_with_exact_manifest_remains_approved_for_retained_rollback(
+    tmp_path: Path, revision: str, manifest_sha: str
+) -> None:
+    staged = staged_with_revision(tmp_path, revision, manifest_sha)
 
     installer.validate_retained_asset(staged)
     with pytest.raises(ValueError, match="retained rollback only"):
@@ -110,12 +123,21 @@ def test_previous_revision_with_exact_manifest_remains_approved_for_retained_rol
 @pytest.mark.parametrize(
     ("revision", "manifest_sha"),
     [
-        (installer.PREVIOUS_RUNNER_REVISION, None),
-        (installer.PREVIOUS_RUNNER_REVISION, WRONG_MANIFEST_SHA256),
-        (installer.PREVIOUS_RUNNER_REVISION, "not-a-sha256"),
-        (installer.PREVIOUS_RUNNER_REVISION, installer.CURRENT_RUNNER_MANIFEST_SHA256),
-        (installer.CURRENT_RUNNER_REVISION, installer.PREVIOUS_RUNNER_MANIFEST_SHA256),
-        (UNRELATED_REVISION, installer.PREVIOUS_RUNNER_MANIFEST_SHA256),
+        (revision, digest)
+        for revision, expected in RETAINED_RUNNER_PAIRS.items()
+        for digest in (
+            None,
+            WRONG_MANIFEST_SHA256,
+            "not-a-sha256",
+            installer.CURRENT_RUNNER_MANIFEST_SHA256,
+            *RETAINED_RUNNER_PAIRS.values(),
+        )
+        if digest != expected
+    ]
+    + [
+        (revision, digest)
+        for revision in (installer.CURRENT_RUNNER_REVISION, UNRELATED_REVISION)
+        for digest in RETAINED_RUNNER_PAIRS.values()
     ],
 )
 def test_retained_modern_runner_pairs_cannot_be_missing_swapped_or_unrelated(
@@ -125,6 +147,27 @@ def test_retained_modern_runner_pairs_cannot_be_missing_swapped_or_unrelated(
 
     with pytest.raises(ValueError, match="unapproved runner revision"):
         installer.validate_retained_asset(staged)
+
+
+@pytest.mark.parametrize(
+    "revision",
+    [
+        None,
+        [installer.CURRENT_RUNNER_REVISION],
+        {"revision": installer.CURRENT_RUNNER_REVISION},
+        42,
+        True,
+    ],
+    ids=["null", "array", "object", "number", "boolean"],
+)
+def test_nonstring_runner_revision_is_rejected_even_with_exact_manifest(
+    tmp_path: Path, revision: object
+) -> None:
+    staged = staged_with_revision(tmp_path, revision, installer.CURRENT_RUNNER_MANIFEST_SHA256)
+
+    for validate in (installer.validate_retained_asset, installer.validate_current_candidate):
+        with pytest.raises(ValueError, match="unapproved runner revision"):
+            validate(staged)
 
 
 def test_materialize_cli_default_revision_is_the_current_coordinate(

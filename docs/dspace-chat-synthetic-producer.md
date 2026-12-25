@@ -9,28 +9,43 @@ and production mutation require a separate reviewed and explicitly authorized op
 The repository owns the wrapper, runtime, bounded metrics consumer, non-secret coordinates, unit
 files, installer, and construction tool. The previous private wrapper SHA
 `5a160f1e4c077c09cda5fec062733cd9b31ed8cbfbc5b7f0779403f4a829e70e` is provenance only; it is
-not a source input and the new wrapper legitimately differs. The runner’s logical source revision is
-the complete DSPACE commit `aaf6ecdbf30248f2ca3877b623e82ba180d3352a`. This matches the source of
-the existing staging Helm revision 37 application: version `3.1.0`, source
+not a source input and the new wrapper legitimately differs. The independent runner’s logical source
+revision is the complete DSPACE commit `d5efb6df872317b0f654c5baf25b8fac29023c99`, based directly on
+`aaf6ecdbf30248f2ca3877b623e82ba180d3352a` with a runner-only Playwright output fix and focused tests
+([DSPACE runner-only PR #4975](https://github.com/democratizedspace/dspace/pull/4975)).
+The staging Helm revision 37 application **remains** version `3.1.0`, source
 `aaf6ecdbf30248f2ca3877b623e82ba180d3352a`, identity contract `build-info-v1`, and provider-config
-contract `chat-default-provider-v1` with token.place selected. The version, source, and contract
-must match as a tuple. Retained assets can still select the exact historical `3.1.1` /
+contract `chat-default-provider-v1` with token.place selected. The application version, source, and
+contract must match as a tuple; the independent runner revision is not the application revision.
+Retained assets can still select the exact historical `3.1.1` /
 `22f506e07e0b5abfd0cf756e9c5827c0458fb4b2` / `legacy-no-default-provider-v1` tuple for rollback;
 the contracts cannot be interchanged.
 
-The retained runner `f14b9e978cff52930c3f8adc1fe96beae6936cef` used a selection fixture that read
+The earlier retained runner `f14b9e978cff52930c3f8adc1fe96beae6936cef` used a selection fixture that read
 query parameters, while revision 37 sends the reservation request model in a JSON POST body.
-The revised runner uses the same source as the deployed app and its reservation, dispatch, and
-retrieval contract. Its expected manifest SHA-256 is
-`74c6a21306c166052fb3d53a35e736f8cda0c8b02a0ce19f91aab62147107c4e`. The digest is derived from the nine
-critical source files and the unchanged system browser contract; actual host materialization must
-match before installation. The exact previous runner manifest
-`b0d08bda3cb459ca5576a57b5f1066427b9c1612e6e148ad0a9af1f3caeb57a5` remains approved only as its original
-revision pair for retained rollback; neither the old nor the new digest may be swapped to the
-other revision. The historical legacy runner validation is unchanged.
+The next runner `aaf6ecdbf30248f2ca3877b623e82ba180d3352a` corrected that contract but retained Playwright's
+hard-coded output directories in the immutable snapshot. With the service account unable to write
+into that snapshot, Playwright could fail before the journey completion marker. The runner-only
+fix redirects scheduled Playwright artifacts into the existing private invocation evidence
+directory and selects the list reporter, with no raw report files or change to marker validation.
+The wrapper continues to capture only bounded, sanitized diagnostics. The unit, snapshot ownership
+and write boundaries remain unchanged.
+
+The candidate runner manifest SHA-256 is
+`3bad2a45e9449dc21e97e873f057e0ab242cb2e06cee44d34fa73d19577ff527`. The exact prior manifest was independently
+reconstructed from the nine critical source file hashes and unchanged system browser contract.
+Only the manifest's runner revision and launcher file hash change; actual host materialization
+must match the new digest before installation. Both exact former manifest-qualified pairs remain
+eligible only for retained rollback:
+
+- `aaf6ecdbf30248f2ca3877b623e82ba180d3352a` / `74c6a21306c166052fb3d53a35e736f8cda0c8b02a0ce19f91aab62147107c4e`
+- `f14b9e978cff52930c3f8adc1fe96beae6936cef` / `b0d08bda3cb459ca5576a57b5f1066427b9c1612e6e148ad0a9af1f3caeb57a5`
+
+Missing, swapped, or unrelated modern revision/digest pairs are rejected. The historical legacy
+runner validation is unchanged.
 
 This candidate changes the configured immutable runner coordinate only, not the Node runtime,
-browser contract, application, or five-minute timer.
+browser contract, application, permissions, or five-minute timer.
 After separately authorized installation, verify the activated asset and its application tuple,
 then bind the next regular invocation to a fresh successful metric and confirm the existing
 synthetic alert clears. A retained sample, an isolated pass, or this source change alone does not
@@ -158,9 +173,9 @@ lockfile, frozen and offline; it never contacts GitHub or resolves new package v
 ```bash
 python3 scripts/install_dspace_chat_synthetic.py materialize \
   --source /absolute/path/to/local/dspace \
-  --revision aaf6ecdbf30248f2ca3877b623e82ba180d3352a \
+  --revision d5efb6df872317b0f654c5baf25b8fac29023c99 \
   --repository-identity https://github.com/democratizedspace/dspace.git \
-  --output /absolute/staging/aaf6ecdbf30248f2ca3877b623e82ba180d3352a \
+  --output /absolute/staging/d5efb6df872317b0f654c5baf25b8fac29023c99 \
   --pnpm /absolute/toolchain/pnpm --pnpm-version 9.0.0 \
   --browser-source-root /absolute/private/target-root
 ```
@@ -209,9 +224,9 @@ root for a non-mutating rehearsal:
 
 ```bash
 python3 scripts/install_dspace_chat_synthetic.py dry-run \
-  --runner-snapshot /absolute/staging/aaf6ecdbf30248f2ca3877b623e82ba180d3352a
+  --runner-snapshot /absolute/staging/d5efb6df872317b0f654c5baf25b8fac29023c99
 python3 scripts/install_dspace_chat_synthetic.py dry-run --root /tmp/rehearsal-root \
-  --runner-snapshot /absolute/staging/aaf6ecdbf30248f2ca3877b623e82ba180d3352a
+  --runner-snapshot /absolute/staging/d5efb6df872317b0f654c5baf25b8fac29023c99
 python3 scripts/install_dspace_chat_synthetic.py status --root /tmp/rehearsal-root
 ```
 
@@ -234,7 +249,7 @@ Only after separate approval, invoke apply with the already materialized snapsho
 
 ```bash
 sudo python3 scripts/install_dspace_chat_synthetic.py apply \
-  --runner-snapshot /absolute/staging/aaf6ecdbf30248f2ca3877b623e82ba180d3352a
+  --runner-snapshot /absolute/staging/d5efb6df872317b0f654c5baf25b8fac29023c99
 ```
 
 Apply validates the source snapshot before any destination mutation, copies it beneath the configured

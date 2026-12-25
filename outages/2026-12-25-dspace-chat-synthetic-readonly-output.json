@@ -1,0 +1,12 @@
+{
+  "id": "2026-12-25-dspace-chat-synthetic-readonly-output",
+  "date": "2026-12-25",
+  "component": "DSPACE staging Chat synthetic producer",
+  "rootCause": "After the corrected revision 37 runner was installed, scheduled attempts continued preserving the old result before journey completion. The service account can read but not write the immutable runner; the Playwright project output directory and HTML reporter directory are hard-coded inside the snapshot. Offline Playwright 1.54.2 reproduced EACCES before the marker; an otherwise identical scratch-output control passed. Host inspection confirmed the runner directories were read-only and an isolated inline Chromium test passed.",
+  "resolution": "Proposed: pin the independent runner-only revision d5efb6df872317b0f654c5baf25b8fac29023c99 and exact manifest SHA-256 3bad2a45e9449dc21e97e873f057e0ab242cb2e06cee44d34fa73d19577ff527. The scheduled launcher supplies a private output directory and list reporter only in result-file mode, retains the completion requirement and cleans up invocation evidence. Keep the application source, runtime, service, timer and permissions unchanged. Preserve both exact former manifest-qualified rollback pairs. Require reviewed frozen materialization, explicit host installation authorization, scheduled success, alert recovery and the release soak; live recovery has not been established.",
+  "references": [
+    "docs/dspace-chat-synthetic-producer.md",
+    "https://github.com/democratizedspace/dspace/pull/4975",
+    "https://github.com/futuroptimist/sugarkube/pull/2956"
+  ]
+}
