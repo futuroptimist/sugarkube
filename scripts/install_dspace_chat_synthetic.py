@@ -37,11 +37,17 @@ ASSETS = {
 REVISION = re.compile(r"[0-9a-f]{40}")
 ASSET_REVISION = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 APPROVED_RUNNER_REVISION = "97ab09f13fb098de928a878bf1fe9b8d13032cb5"
-CURRENT_RUNNER_REVISION = "aaf6ecdbf30248f2ca3877b623e82ba180d3352a"
-CURRENT_RUNNER_MANIFEST_SHA256 = "74c6a21306c166052fb3d53a35e736f8cda0c8b02a0ce19f91aab62147107c4e"
-# Previous manifest-qualified runner remains eligible for an exact retained rollback.
-PREVIOUS_RUNNER_REVISION = "f14b9e978cff52930c3f8adc1fe96beae6936cef"
-PREVIOUS_RUNNER_MANIFEST_SHA256 = "b0d08bda3cb459ca5576a57b5f1066427b9c1612e6e148ad0a9af1f3caeb57a5"
+CURRENT_RUNNER_REVISION = "5d61fc4f51db8a810afaa9e311c72b656553db38"
+CURRENT_RUNNER_MANIFEST_SHA256 = "50d8874c3aef531a2ae1e15fb4521236e2d276275bfefaecfd6b5e29b03f740b"
+# Exact former manifest-qualified coordinates are eligible only for retained rollback.
+RETAINED_RUNNER_MANIFESTS = {
+    "aaf6ecdbf30248f2ca3877b623e82ba180d3352a": (
+        "74c6a21306c166052fb3d53a35e736f8cda0c8b02a0ce19f91aab62147107c4e"
+    ),
+    "f14b9e978cff52930c3f8adc1fe96beae6936cef": (
+        "b0d08bda3cb459ca5576a57b5f1066427b9c1612e6e148ad0a9af1f3caeb57a5"
+    ),
+}
 ASSET_MANIFEST_SCHEMA_VERSION = 1
 CLASSIFICATION_PERSISTENCE_CAPABILITY = "classificationRuntimeDirectoryPreserve"
 CRITICAL = (
@@ -350,11 +356,13 @@ def _validate_retained_asset_contract(tree: Path) -> tuple[dict[str, str], bool]
             raise ValueError("staged asset hash mismatch")
     config = json.loads((tree / "etc/sugarkube/dspace-chat-synthetic.json").read_text())
     runner_revision = config.get("runnerRevision")
+    if not isinstance(runner_revision, str):
+        raise ValueError("unapproved runner revision")
     if runner_revision == CURRENT_RUNNER_REVISION:
         if config.get("runnerManifestSha256") != CURRENT_RUNNER_MANIFEST_SHA256:
             raise ValueError("unapproved runner revision")
-    elif runner_revision == PREVIOUS_RUNNER_REVISION:
-        if config.get("runnerManifestSha256") != PREVIOUS_RUNNER_MANIFEST_SHA256:
+    elif runner_revision in RETAINED_RUNNER_MANIFESTS:
+        if config.get("runnerManifestSha256") != RETAINED_RUNNER_MANIFESTS[runner_revision]:
             raise ValueError("unapproved runner revision")
     elif runner_revision != APPROVED_RUNNER_REVISION:
         raise ValueError("unapproved runner revision")
@@ -393,7 +401,7 @@ def validate_current_candidate(tree: Path) -> dict[str, str]:
     if not current_contract:
         raise ValueError("current asset manifest contract is required")
     config = json.loads((tree / "etc/sugarkube/dspace-chat-synthetic.json").read_text())
-    if config.get("runnerRevision") == PREVIOUS_RUNNER_REVISION:
+    if config.get("runnerRevision") in RETAINED_RUNNER_MANIFESTS:
         raise ValueError("previous runner is approved for retained rollback only")
     service = (tree / "etc/systemd/system/dspace-chat-synthetic.service").read_text()
     if systemd_service_value(service, "RuntimeDirectoryPreserve") != "yes":

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "runnerRevision": "aaf6ecdbf30248f2ca3877b623e82ba180d3352a",
-  "runnerManifestSha256": "74c6a21306c166052fb3d53a35e736f8cda0c8b02a0ce19f91aab62147107c4e",
+  "runnerRevision": "5d61fc4f51db8a810afaa9e311c72b656553db38",
+  "runnerManifestSha256": "50d8874c3aef531a2ae1e15fb4521236e2d276275bfefaecfd6b5e29b03f740b",
   "dspaceVersion": "3.1.0",
   "dspaceSourceRevision": "aaf6ecdbf30248f2ca3877b623e82ba180d3352a",
   "repositoryIdentity": "https://github.com/democratizedspace/dspace.git",
