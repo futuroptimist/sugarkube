@@ -90,8 +90,30 @@ def test_config_and_installer_constants_match_the_exact_new_coordinate() -> None
     assert config["runnerRevision"] == installer.CURRENT_RUNNER_REVISION
     assert config["runnerManifestSha256"] == installer.CURRENT_RUNNER_MANIFEST_SHA256
     assert config["dspaceVersion"] == "3.1.0"
-    assert config["dspaceSourceRevision"] == "aaf6ecdbf30248f2ca3877b623e82ba180d3352a"
+    assert config["dspaceSourceRevision"] == "027028c029eb8c3bb374c3a18ad651214b329928"
     assert config["runnerRevision"] != config["dspaceSourceRevision"]
+
+
+def test_previous_application_is_retained_only(tmp_path: Path) -> None:
+    config = json.loads(CONFIG.read_text())
+    path = tmp_path / "etc/sugarkube/dspace-chat-synthetic.json"
+    path.parent.mkdir(parents=True)
+    snapshot = tmp_path / runtime.runner_storage_identity(config)
+    snapshot.mkdir()
+    config["dspaceSourceRevision"] = "aaf6ecdbf30248f2ca3877b623e82ba180d3352a"
+    path.write_text(json.dumps(config))
+    with pytest.raises(runtime.Invalid, match="provider contract coordinate"):
+        runtime.load_config(path)
+    assert runtime.load_config(path, retained=True) == config
+    with pytest.raises(RuntimeError, match="provider contract coordinate"):
+        installer.load_snapshot_config(tmp_path, snapshot)
+    prior = installer.load_snapshot_config(tmp_path, snapshot, retained=True)
+    assert prior["dspaceSourceRevision"] == config["dspaceSourceRevision"]
+    assert prior["runnerRevision"] == installer.CURRENT_RUNNER_REVISION
+    config["dspaceSourceRevision"] = UNRELATED_REVISION
+    path.write_text(json.dumps(config))
+    with pytest.raises(runtime.Invalid, match="provider contract coordinate"):
+        runtime.load_config(path, retained=True)
 
 
 # Pin the accepted retained pairs independently of the implementation mapping.

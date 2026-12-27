@@ -6,14 +6,23 @@ version-controlled staging rules, PagerDuty route, dashboard section, bounded sy
 tests, and runbooks. [DSPACE PR #4806](https://github.com/democratizedspace/dspace/pull/4806)
 added the result-file producer contract at runner revision
 `92dad0cba4414aa111fd78bf03607c0aacc4043e`. The earlier end-to-end staging drill is recorded below and does not qualify a later build.
-The approved staging release is DSPACE `3.1.0`, chart `3.1.6`, Helm revision 37.
-The [allowlisted staging observability projection](../platform/observability/evidence/dspace-staging-r37.json)
-links the reviewed rollout evidence in [DSPACE #4961](https://github.com/democratizedspace/dspace/pull/4961).
-This projection is not a deployment input or production authorization. The installed
-synthetic still targets the earlier build; fixing the release-integrity rules alone
-does not clear the synthetic alarm or qualify the release. Production monitoring
-installation, live testing, and mutation remain unsupported by this change;
-the production contract is checked against
+The approved staging release is DSPACE `3.1.0`, chart `3.1.7`, Helm revision 38.
+The [allowlisted staging observability projection](../platform/observability/evidence/dspace-staging-r38.json)
+identifies the [source commit](https://github.com/democratizedspace/dspace/commit/027028c029eb8c3bb374c3a18ad651214b329928)
+and records the SHA-256 digests of the private rollout and intercepted smoke receipts.
+The owner verified both replicas ready and the intercepted Chat check passed.
+
+On 2026-12-27 the scheduled probe still expected [revision 37](../platform/observability/evidence/dspace-staging-r37.json).
+It passed at 09:49:03 UTC, then published `[playwright-identity-diagnostic]` at 09:54:10
+and 09:59:07 UTC. Those failures reflect the old identity expectation and do not establish
+a Chat regression. The alert label `expected_revision` comes from the rule.
+Check the deployed build separately.
+
+After separate operator approval, align the installed probe and loaded monitoring rules
+and dashboards with revision 38. Verify a fresh scheduled pass, healthy targets, release
+identity and alert recovery before starting a new 24-hour soak. Keep the rollout smoke
+separate from scheduled results. This record grants no production authorization.
+The production contract is checked against
 [`main-1a31a56-20260801T093443Z.json`](../deployment-evidence/dspace/prod/main-1a31a56-20260801T093443Z.json).
 Semantic tags are descriptive only and are never deployment identity.
 
@@ -155,7 +164,7 @@ fi
 
 ## Staging post-merge drills
 
-The examples and recorded outcomes in this section refer to the historical August 17 release, not Helm revision 37.
+The examples and recorded outcomes in this section refer to the historical August 17 release, not Helm revision 38.
 
 Do **not** run these commands as part of repository validation and do not change DSPACE. An operator
 may repeat this copy-pasteable drill with the repository-standard `sugar-staging` context. The

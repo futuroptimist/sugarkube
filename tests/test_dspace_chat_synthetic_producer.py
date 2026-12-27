@@ -591,9 +591,9 @@ def test_configuration_selects_contracts_and_exact_current_coordinate(tmp_path: 
     path.write_text(json.dumps(value))
     approved = runtime.load_config(path)
     projection = json.loads(
-        (ROOT / "platform/observability/evidence/dspace-staging-r37.json").read_text()
+        (ROOT / "platform/observability/evidence/dspace-staging-r38.json").read_text()
     )
-    assert projection["helmRevision"] == 37
+    assert projection["helmRevision"] == 38
     assert approved["dspaceVersion"] == projection["applicationVersion"]
     assert approved["dspaceSourceRevision"] == projection["runtimeSourceRevision"]
     assert approved["providerConfigContract"] == "chat-default-provider-v1"
@@ -3132,7 +3132,7 @@ class StatusRuntime:
     runner_storage_identity = staticmethod(runtime.runner_storage_identity)
 
     @staticmethod
-    def load_config(path: Path) -> dict:
+    def load_config(path: Path, *, retained: bool = False) -> dict:
         return json.loads(path.read_text())
 
     @staticmethod
@@ -3165,8 +3165,8 @@ class RealNodeValidationRuntime(StatusRuntime):
     def __init__(self, node_contract: dict):
         self.node_contract = copy.deepcopy(node_contract)
 
-    def load_config(self, path: Path) -> dict:
-        value = super().load_config(path)
+    def load_config(self, path: Path, *, retained: bool = False) -> dict:
+        value = super().load_config(path, retained=retained)
         if "nodeContract" in value:
             value["nodeContract"] = copy.deepcopy(self.node_contract)
         return value
@@ -3750,7 +3750,7 @@ class FakeSnapshotRuntime:
     runner_storage_identity = staticmethod(runtime.runner_storage_identity)
 
     @staticmethod
-    def load_config(path: Path) -> dict:
+    def load_config(path: Path, *, retained: bool = False) -> dict:
         return json.loads(path.read_text())
 
     def validate_runner(self, config: dict, _node: str | None = None) -> Path:
@@ -4334,8 +4334,8 @@ def test_access_repair_preserves_normalized_git_index_through_post_validation(
         SYSTEM_CHROMIUM = runtime.SYSTEM_CHROMIUM
 
         @staticmethod
-        def load_config(path: Path) -> dict:
-            loaded = runtime.load_config(path)
+        def load_config(path: Path, *, retained: bool = False) -> dict:
+            loaded = runtime.load_config(path, retained=retained)
             loaded.update(
                 runnerRevision=revision,
                 runnerManifestSha256=value["runnerManifestSha256"],

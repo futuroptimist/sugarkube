@@ -430,10 +430,12 @@ def validate_live_assets(root: Path, retained: Path, manifest: dict[str, str]) -
         raise ValueError("live configuration does not match current retained revision")
 
 
-def load_snapshot_config(staged: Path, snapshot: Path) -> dict:
+def load_snapshot_config(staged: Path, snapshot: Path, *, retained: bool = False) -> dict:
     """Load approved rendered coordinates and point them at a staged snapshot."""
     runtime = runtime_module()
-    config = runtime.load_config(staged / "etc/sugarkube/dspace-chat-synthetic.json")
+    config = runtime.load_config(
+        staged / "etc/sugarkube/dspace-chat-synthetic.json", retained=retained
+    )
     revision = config["runnerRevision"]
     storage_identity = runtime.runner_storage_identity(config)
     if (
@@ -453,10 +455,11 @@ def validate_snapshot(
     root: Path = Path("/"),
     *,
     allow_legacy_missing: bool = False,
+    retained_asset: bool = False,
 ) -> str:
     """Apply the runtime's complete runner contract to an installation input."""
     runtime = runtime_module()
-    config = load_snapshot_config(staged, snapshot)
+    config = load_snapshot_config(staged, snapshot, retained=retained_asset)
     if allow_legacy_missing:
         node = runtime.validate_node_contract(config, root, allow_legacy_missing=True)
     else:
@@ -662,7 +665,9 @@ def repair_runner_access(
     retained = installations / asset_revision
     retained_manifest = validate_retained_asset(retained)
     validate_live_assets(root, retained, retained_manifest)
-    config = runtime_module().load_config(retained / "etc/sugarkube/dspace-chat-synthetic.json")
+    config = runtime_module().load_config(
+        retained / "etc/sugarkube/dspace-chat-synthetic.json", retained=True
+    )
     if config["runnerRevision"] != revision:
         raise ValueError("installed runner revision does not match authorization")
     runner = rooted(root, config["runnerRoot"]) / runtime_module().runner_storage_identity(config)
@@ -671,7 +676,7 @@ def repair_runner_access(
     manifest = runner / "sugarkube-runner-manifest.json"
     if manifest.is_symlink() or not manifest.is_file() or sha(manifest) != manifest_sha256:
         raise ValueError("installed runner manifest does not match authorization")
-    validate_snapshot(retained, runner, root)
+    validate_snapshot(retained, runner, root, retained_asset=True)
     plan = runner_access_plan(config, runner, root)
     access = "already-correct"
     for path, uid, gid, mode, _follow in plan:
@@ -689,7 +694,7 @@ def repair_runner_access(
         print("runnerAccess=already-correct mutation=none")
         return 0
     apply_runner_access_plan(plan)
-    validate_snapshot(retained, runner, root)
+    validate_snapshot(retained, runner, root, retained_asset=True)
     validate_runner_access(config, runner, root)
     if sha(manifest) != manifest_sha256:
         raise ValueError("runner content changed during access repair")
@@ -764,7 +769,9 @@ def status(root: Path) -> int:
     validate_live_assets(root, retained, manifest)
 
     runtime = runtime_module()
-    config = runtime.load_config(live_paths["etc/sugarkube/dspace-chat-synthetic.json"])
+    config = runtime.load_config(
+        live_paths["etc/sugarkube/dspace-chat-synthetic.json"], retained=True
+    )
     runner_parent = rooted(root, config["runnerRoot"])
     expected_runner = runner_parent / runtime.runner_storage_identity(config)
     if expected_runner.is_symlink() or not expected_runner.is_dir():
@@ -1108,7 +1115,9 @@ def main() -> int:
             raise ValueError("revision must be a lowercase hexadecimal asset revision")
         retained = args.root / "var/lib/sugarkube/dspace-chat-installations" / args.revision
         validate_retained_asset(retained)
-        rollback_config = runtime.load_config(retained / "etc/sugarkube/dspace-chat-synthetic.json")
+        rollback_config = runtime.load_config(
+            retained / "etc/sugarkube/dspace-chat-synthetic.json", retained=True
+        )
         rollback_runner = rooted(args.root, rollback_config["runnerRoot"]) / (
             runtime.runner_storage_identity(rollback_config)
         )
@@ -1117,6 +1126,7 @@ def main() -> int:
             rollback_runner,
             args.root,
             allow_legacy_missing=not args.apply,
+            retained_asset=True,
         )
         validate_runner_access(rollback_config, rollback_runner, args.root)
         if not args.apply:

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "recordType": "staging-observability-projection",
+  "environment": "staging",
+  "applicationVersion": "3.1.0",
+  "sourceRevision": "027028c029eb8c3bb374c3a18ad651214b329928",
+  "runtimeSourceRevision": "027028c029eb8c3bb374c3a18ad651214b329928",
+  "imageTag": "main-027028c",
+  "imageDigest": "sha256:587668af3d144c9d0e986a23c83243cbf07ccc211297a437b5095e0c5b3410bf",
+  "imageArm64Digest": "sha256:6a3777734fc25cc3f017a98bc40d1d51f4a7589e7e84ae9ac59394d3a0c44f32",
+  "chartVersion": "3.1.7",
+  "chartDigest": "sha256:c793f792e823d28ec730c8f74690bd459eef148bdb977ec8f356393d98a676f9",
+  "helmRevision": 38,
+  "expectedDefaultChatProvider": "token-place",
+  "sourceEvidence": "https://github.com/democratizedspace/dspace/commit/027028c029eb8c3bb374c3a18ad651214b329928",
+  "approvalReference": "Owner staging approval 2026-12-27 09:50 UTC",
+  "rolloutReference": "sha256:b6099407a7a51d7e2fef6d8033fadeca434800620fc45bb63a211fcdf783cd2e",
+  "smokeDigest": "sha256:5eca2ac1d797461b718b5012d6522336fee269bede3c02d7cc4247cd0f8eafc4",
+  "chartContentDigest": "sha256:f9f4d55be0974a383cd0972a29f7237a86a261a698a60507921dd47746ffeb19"
+}
