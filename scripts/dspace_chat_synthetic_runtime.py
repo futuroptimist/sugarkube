@@ -27,7 +27,7 @@ INVOCATION = re.compile(r"[0-9a-f]{32}")
 # Keep the exact historical pair readable for retained assets.
 PROVIDER_CONTRACT_COORDINATES = {
     "legacy-no-default-provider-v1": ("3.1.1", "22f506e07e0b5abfd0cf756e9c5827c0458fb4b2"),
-    "chat-default-provider-v1": ("3.1.0", "aaf6ecdbf30248f2ca3877b623e82ba180d3352a"),
+    "chat-default-provider-v1": ("3.1.0", "027028c029eb8c3bb374c3a18ad651214b329928"),
 }
 APPROVED_REPOSITORY_IDENTITY = "https://github.com/democratizedspace/dspace.git"
 APPROVED_TOKEN_PLACE_ORIGIN = "https://staging.token.place"
@@ -86,7 +86,7 @@ class Invalid(RuntimeError):
     """Bounded validation failure (message contains no input data)."""
 
 
-def load_config(path: Path) -> dict:
+def load_config(path: Path, *, retained: bool = False) -> dict:
     value = json.loads(path.read_text(encoding="utf-8"))
     if (
         not isinstance(value, dict)
@@ -123,7 +123,13 @@ def load_config(path: Path) -> dict:
     approved = PROVIDER_CONTRACT_COORDINATES.get(value["providerConfigContract"])
     if approved is None:
         raise Invalid("provider contract must be selected explicitly")
-    if (value["dspaceVersion"], value["dspaceSourceRevision"]) != approved:
+    coordinate = (value["dspaceVersion"], value["dspaceSourceRevision"])
+    previous = (
+        retained
+        and value["providerConfigContract"] == "chat-default-provider-v1"
+        and coordinate == ("3.1.0", "aaf6ecdbf30248f2ca3877b623e82ba180d3352a")
+    )
+    if coordinate != approved and not previous:
         raise Invalid("provider contract coordinate")
     if value["provider"] != "token-place" or not 1 <= value["timeoutSeconds"] <= 600:
         raise Invalid("provider or timeout")

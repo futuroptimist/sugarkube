@@ -12,7 +12,7 @@ from test_observability_helm import yaml_load
 
 ROOT = Path(__file__).parents[1]
 RULES = ROOT / "platform/observability/rules/dspace-release-integrity.yaml"
-STAGING = ROOT / "platform/observability/evidence/dspace-staging-r37.json"
+STAGING = ROOT / "platform/observability/evidence/dspace-staging-r38.json"
 PROD = ROOT / "deployment-evidence/dspace/prod/main-1a31a56-20260801T093443Z.json"
 PRODUCER = ROOT / "scripts/dspace_chat_synthetic_metrics.py"
 NAMES = {
@@ -96,13 +96,28 @@ def test_canonical_rules_agree_with_finalized_evidence():
         str(STAGING.relative_to(ROOT)),
     )
     assert set(approved.values()) >= {
-        "aaf6ecdbf30248f2ca3877b623e82ba180d3352a",
-        "main-aaf6ecd",
-        "sha256:b1f2a9fae7e398a5fb4a5386bc57c7dd0249530e34ac906f5b4b409c932755a8",
-        "platform/observability/evidence/dspace-staging-r37.json",
+        "027028c029eb8c3bb374c3a18ad651214b329928",
+        "main-027028c",
+        "sha256:587668af3d144c9d0e986a23c83243cbf07ccc211297a437b5095e0c5b3410bf",
+        "platform/observability/evidence/dspace-staging-r38.json",
     }
-    assert evidence["helmRevision"] == 37
-    assert evidence["sourceEvidence"] == "https://github.com/democratizedspace/dspace/pull/4961"
+    assert evidence["helmRevision"] == 38
+    assert evidence["chartVersion"] == "3.1.7"
+    assert evidence["runtimeSourceRevision"] == evidence["sourceRevision"]
+    assert evidence["rolloutReference"] == (
+        "sha256:b6099407a7a51d7e2fef6d8033fadeca434800620fc45bb63a211fcdf783cd2e"
+    )
+    assert evidence["smokeDigest"] == (
+        "sha256:5eca2ac1d797461b718b5012d6522336fee269bede3c02d7cc4247cd0f8eafc4"
+    )
+    assert all(
+        rule["labels"]["expected_revision"] == evidence["sourceRevision"]
+        for rule in rules()
+        if "alert" in rule
+    )
+    assert evidence["sourceEvidence"] == (
+        "https://github.com/democratizedspace/dspace/commit/" + evidence["sourceRevision"]
+    )
     image_rule = next(x for x in rules() if x.get("alert") == "DspaceDeploymentImagePinMismatch")
     expected_spec = (
         f'ghcr.io/democratizedspace/dspace:{evidence["imageTag"]}@{evidence["imageDigest"]}'

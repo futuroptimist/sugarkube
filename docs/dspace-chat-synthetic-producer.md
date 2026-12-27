@@ -13,11 +13,12 @@ not a source input and the new wrapper legitimately differs. The independent run
 revision is the complete DSPACE commit `d5efb6df872317b0f654c5baf25b8fac29023c99`, based directly on
 `aaf6ecdbf30248f2ca3877b623e82ba180d3352a` with a runner-only Playwright output fix and focused tests
 ([DSPACE runner-only PR #4975](https://github.com/democratizedspace/dspace/pull/4975)).
-The staging Helm revision 37 application **remains** version `3.1.0`, source
-`aaf6ecdbf30248f2ca3877b623e82ba180d3352a`, identity contract `build-info-v1`, and provider-config
+The configured staging target for Helm revision 38 is version `3.1.0`, source
+`027028c029eb8c3bb374c3a18ad651214b329928`, identity contract `build-info-v1`, and provider-config
 contract `chat-default-provider-v1` with token.place selected. The application version, source, and
 contract must match as a tuple; the independent runner revision is not the application revision.
-Retained assets can still select the exact historical `3.1.1` /
+The installer can inspect or restore retained revision 37 assets with the previous application
+source. The active runtime rejects that previous target. Retained assets can still select the exact historical `3.1.1` /
 `22f506e07e0b5abfd0cf756e9c5827c0458fb4b2` / `legacy-no-default-provider-v1` tuple for rollback;
 the contracts cannot be interchanged.
 
@@ -34,8 +35,8 @@ and write boundaries remain unchanged.
 The candidate runner manifest SHA-256 is
 `3bad2a45e9449dc21e97e873f057e0ab242cb2e06cee44d34fa73d19577ff527`. The exact prior manifest was independently
 reconstructed from the nine critical source file hashes and unchanged system browser contract.
-Only the manifest's runner revision and launcher file hash change; actual host materialization
-must match the new digest before installation. Both exact former manifest-qualified pairs remain
+The earlier runner fix changed the runner revision and launcher file hash. Revision 38
+reuses that installed runner and manifest. Both exact former manifest-qualified pairs remain
 eligible only for retained rollback:
 
 - `aaf6ecdbf30248f2ca3877b623e82ba180d3352a` / `74c6a21306c166052fb3d53a35e736f8cda0c8b02a0ce19f91aab62147107c4e`
@@ -44,8 +45,8 @@ eligible only for retained rollback:
 Missing, swapped, or unrelated modern revision/digest pairs are rejected. The historical legacy
 runner validation is unchanged.
 
-This candidate changes the configured immutable runner coordinate only, not the Node runtime,
-browser contract, application, permissions, or five-minute timer.
+Revision 38 changes the expected application source. Keep the runner, Node runtime,
+browser contract, permissions and five-minute timer unchanged.
 After separately authorized installation, verify the activated asset and its application tuple,
 then bind the next regular invocation to a fresh successful metric and confirm the existing
 synthetic alert clears. A retained sample, an isolated pass, or this source change alone does not
