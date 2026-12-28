@@ -4,6 +4,9 @@ import copy
 import io
 import json
 import os
+import runpy
+import socket
+import sys
 import shutil
 import tarfile
 from pathlib import Path
@@ -919,9 +922,11 @@ def test_exact_pod_label_patch_and_route_withdrawal(helm, archive, tmp_path, rec
     assert len(calls) == before
 
 
-@pytest.mark.parametrize("replace_after_helm", [False, True])
+@pytest.mark.parametrize(
+    "replace_after_helm, withdrawal_fails", [(False, False), (True, False), (True, True)]
+)
 def test_activation_apply_orders_network_proof_and_never_accepts_replacement(
-    local_plan, receipt, monkeypatch, capsys, tmp_path, replace_after_helm
+    local_plan, receipt, monkeypatch, capsys, tmp_path, replace_after_helm, withdrawal_fails
 ):
     coords, chart_digest = local_plan
     calls = []
@@ -1004,6 +1009,8 @@ def test_activation_apply_orders_network_proof_and_never_accepts_replacement(
         def withdraw_live_ingress(self, uid):
             assert uid == QUALIFIED_UID
             calls.append("withdraw")
+            if withdrawal_fails:
+                raise c.PreviewError("mock withdrawal not established")
             self.public = False
 
     monkeypatch.setattr(op, "Staging", Target)
@@ -1040,6 +1047,7 @@ def test_activation_apply_orders_network_proof_and_never_accepts_replacement(
             and not captured.out
             and "changed after activation" in captured.err
         )
+        assert ("could not verify preview Ingress withdrawal" in captured.err) is withdrawal_fails
     else:
         assert rc == 0 and "withdraw" not in calls
         assert json.loads(captured.out)["activationBinding"] == "qualified-pod-uid"
@@ -1225,3 +1233,194 @@ def test_public_endpoint_slice_uses_unique_service_owner_and_qualified_pod(
     target.verify_live_service(False)
     with pytest.raises(c.PreviewError, match="inventory"):
         target.verify_live_service(True, QUALIFIED_UID)
+
+
+def test_command_missing_executable_fails_without_external_operation(tmp_path):
+    with pytest.raises(c.PreviewError, match="unavailable"):
+        c.command([str(tmp_path / "unavailable-tool")])
+
+
+def test_registry_attestation_references_only_verified_native_children():
+    r, objects, platforms = fixture()
+
+    def indexed(reference, annotation="attestation-manifest"):
+        old = json.loads(objects[("manifest", r["imageTag"])])
+        old["manifests"] = [e for e in old["manifests"] if e["platform"]["os"] != "unknown"]
+        old["manifests"].append(
+            {
+                "digest": "sha256:" + "9" * 64,
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "platform": {"os": "unknown", "architecture": "unknown"},
+                "annotations": {
+                    "vnd.docker.reference.type": annotation,
+                    "vnd.docker.reference.digest": reference,
+                },
+            }
+        )
+        index = raw(old)
+        r["imageDigest"] = c.digest(index)
+        objects[("manifest", r["imageDigest"])] = index
+        objects[("manifest", r["imageTag"])] = index
+
+    def read(argv, **kwargs):
+        return objects[(argv[1], argv[-1][len(c.IMAGE) + 1 :])]
+
+    indexed(r["imageArm64Digest"])
+    assert c.verify_registry(r, read) == {k: v[1] for k, v in platforms.items()}
+    indexed("sha256:" + "7" * 64)
+    with pytest.raises(c.PreviewError, match="membership"):
+        c.verify_registry(r, read)
+    indexed(r["imageArm64Digest"], annotation="unapproved")
+    with pytest.raises(c.PreviewError, match="unexpected image index entry"):
+        c.verify_registry(r, read)
+
+
+def test_archive_compares_actual_checkout_source_bytes(archive):
+    head = c.command(["git", "-C", str(c.ROOT), "rev-parse", "HEAD"]).decode().strip()
+    blob = archive.read_bytes()
+    assert c.verify_chart_archive(blob, c.digest(blob), head) == "0.1.0"
+    assert c.git_bytes(head, c.BOUNDARY) == c.BOUNDARY.read_bytes()
+
+
+def test_unready_nodes_do_not_contribute_capacity():
+    target = object.__new__(op.Staging)
+    target.nodes = [
+        {"metadata": {"labels": {"kubernetes.io/arch": "amd64"}}, "spec": {}, "status": {}}
+    ]
+    target.read = lambda *args, **kwargs: pytest.fail("ineligible node must not be inspected")
+    assert target.capacity() == 0
+
+
+def test_missing_namespace_and_empty_initial_release():
+    target = object.__new__(op.Staging)
+    target.kube = ["kubectl"]
+    target.helm = ["helm"]
+    events = []
+
+    def read(argv, **kwargs):
+        events.append(argv)
+        if argv[0] == "kubectl":
+            assert argv[1:] == ["get", "namespace", c.LANE, "--ignore-not-found", "-o", "json"]
+            return b""
+        assert argv[1:3] == ["list", "--all"]
+        return b"[]"
+
+    target.read = read
+    assert target.namespace() is None
+    assert target.verify_boundary(c.BOUNDARY.read_bytes()) is False
+    target.release_revision(0)
+    assert len(events) == 3
+    target.read = lambda *a, **kw: b"[{}]"
+    with pytest.raises(c.PreviewError, match="already exists"):
+        target.release_revision(0)
+
+
+def test_existing_inventory_and_readonly_preflight_are_bound():
+    target = object.__new__(op.Staging)
+    rows = [{"kind": kind, "metadata": {"name": c.LANE}} for kind in ["Deployment", "Service"]]
+    target.kjson = lambda *args: {"items": rows}
+    target.inventory(7)
+    target.capacity = lambda: 1
+    target.hostname_collisions = lambda: 0
+    target.verify_boundary = lambda b: True
+    revisions = []
+    target.release_revision = revisions.append
+    report = target.preflight(c.BOUNDARY.read_bytes(), 7)
+    assert report["namespacePrepared"] and not report["mutationPerformed"]
+    assert revisions == [7]
+    rows.pop()
+    with pytest.raises(c.PreviewError, match="missing existing"):
+        target.preflight(c.BOUNDARY.read_bytes(), 7)
+
+
+def test_endpoints_not_ready_never_qualify(monkeypatch):
+    target = object.__new__(op.Staging)
+    calls = []
+    pod = ("pod", QUALIFIED_UID, "node")
+
+    def kjson(*args):
+        if "endpointslices" in args:
+            calls.append("slice")
+            return {"items": []}
+        return {
+            "metadata": {"uid": QUALIFIED_UID},
+            "spec": {"nodeName": "node"},
+            "status": {"podIP": "10.42.0.2"},
+        }
+
+    target.kjson = kjson
+    monkeypatch.setattr(op.time, "sleep", lambda seconds: calls.append(seconds))
+    with pytest.raises(c.PreviewError, match="no ready"):
+        target.verify_public_endpoints("service-uid", pod)
+    assert calls == ["slice", 1, "slice", 1, "slice", 1, "slice", 1, "slice"]
+
+
+def test_helm_stored_values_and_actual_manifest_are_both_checked(helm, archive, tmp_path, receipt):
+    target = object.__new__(op.Staging)
+    target.helm = ["helm"]
+    manifest = actual_render(helm, archive, tmp_path, receipt)
+    values = c.chart_values(receipt, False)
+    calls = []
+
+    def read(argv, **kwargs):
+        calls.append(argv)
+        return raw(values) if argv[2] == "values" else manifest
+
+    target.read = read
+    target.verify_helm_artifact(receipt, False)
+    assert [a[2] for a in calls] == ["values", "manifest"]
+    values["unexpected"] = True
+    with pytest.raises(c.PreviewError, match="stored preview values drifted"):
+        target.verify_helm_artifact(receipt, False)
+    assert [a[2] for a in calls] == ["values", "manifest", "values"]
+
+
+@pytest.mark.parametrize(
+    "error,expected",
+    [
+        (None, "resolves-owner-must-verify-ownership"),
+        (socket.EAI_NONAME, "not-resolved"),
+        (socket.EAI_AGAIN, "unverified"),
+    ],
+)
+def test_dns_status_is_only_observation(monkeypatch, error, expected):
+    def resolve(host, port, **kwargs):
+        assert host == op.HOST and port == 443 and kwargs["type"] == socket.SOCK_STREAM
+        if error is not None:
+            raise socket.gaierror(error, "fixture")
+        return [("untrusted",)]
+
+    monkeypatch.setattr(op.socket, "getaddrinfo", resolve)
+    assert op.dns_state() == expected
+
+
+def test_capacity_cli_is_readonly_and_requires_no_artifact(monkeypatch, capsys):
+    class Target:
+        def __init__(self, config):
+            assert config == Path("/fixture/staging-config")
+
+        def preflight(self, boundary, expected):
+            assert boundary == c.BOUNDARY.read_bytes() and expected == 0
+            return {"mutationPerformed": False, "eligibleNodes": 1}
+
+    monkeypatch.setattr(op, "Staging", Target)
+    monkeypatch.setattr(op, "dns_state", lambda: "not-resolved")
+    args = ["capacity", "--kubeconfig", "/fixture/staging-config"]
+    assert op.main(args) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "mutationPerformed": False,
+        "eligibleNodes": 1,
+        "dns": "not-resolved",
+    }
+    assert op.main([*args, "--confirm", "unexpected"]) == 2
+    assert "No mutation attempted" in capsys.readouterr().err
+
+
+def test_standalone_cli_invalid_revision_exits_before_operations(monkeypatch, capsys):
+    script = c.ROOT / "scripts/dspace_v33_preview_operator.py"
+    monkeypatch.setattr(sys, "path", [v for v in sys.path if v != str(c.ROOT)])
+    monkeypatch.setattr(sys, "argv", [str(script), "capacity", "--expected-revision", "-1"])
+    with pytest.raises(SystemExit) as ex:
+        runpy.run_path(str(script), run_name="__main__")
+    assert ex.value.code == 2
+    assert "No mutation attempted" in capsys.readouterr().err
