@@ -10,6 +10,7 @@ import re
 import socket
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import yaml
@@ -235,6 +236,22 @@ class Staging:
         allowed = (
             {("Deployment", LANE), ("Service", LANE), ("Ingress", LANE)} if expected else set()
         )
+        prefix = LANE + "-pub-"
+        public_services = [
+            item["metadata"]["name"]
+            for item in data
+            if item["kind"] == "Service" and item["metadata"]["name"].startswith(prefix)
+        ]
+        contract.require(
+            not public_services
+            or (
+                expected
+                and len(public_services) == 1
+                and contract.match(public_services[0][len(prefix) :], contract.POD_UID)
+            ),
+            "unexpected public Service inventory",
+        )
+        allowed.update(("Service", name) for name in public_services)
         contract.require(
             all((item["kind"], item["metadata"]["name"]) in allowed for item in data),
             "unexpected preview namespace workload or permission",
@@ -246,7 +263,7 @@ class Staging:
                 "missing existing preview workload",
             )
 
-    def verify_live_ingress(self, public):
+    def verify_live_ingress(self, public, uid=None):
         rows = self.kjson("-n", LANE, "get", "ingress")["items"]
         if not public:
             contract.require(not rows, "private candidate unexpectedly has ingress")
@@ -261,7 +278,12 @@ class Staging:
                             {
                                 "path": "/",
                                 "pathType": "Prefix",
-                                "backend": {"service": {"name": LANE, "port": {"number": 8080}}},
+                                "backend": {
+                                    "service": {
+                                        "name": contract.public_service_name(uid),
+                                        "port": {"number": 8080},
+                                    }
+                                },
                             }
                         ]
                     },
@@ -273,12 +295,147 @@ class Staging:
             "live public ingress escaped reviewed target",
         )
 
-    def verify_helm_artifact(self, receipt, public):
+    def verify_live_service(self, public, uid=None):
+        rows = self.kjson("-n", LANE, "get", "service")["items"]
+        name = contract.public_service_name(uid) if public else None
+        expected = {LANE} | ({name} if public else set())
+        services = {row["metadata"]["name"]: row for row in rows}
+        contract.require(
+            len(rows) == len(services) and set(services) == expected,
+            "unexpected private/public Service inventory",
+        )
+        for key, service in services.items():
+            spec = service["spec"]
+            contract.require(
+                service["metadata"]["namespace"] == LANE
+                and spec["type"] == "ClusterIP"
+                and spec["selector"]
+                == contract.service_selector(key == name, uid if key == name else None)
+                and not any(spec.get(k) for k in ("externalIPs", "externalName", "loadBalancerIP"))
+                and spec["ports"]
+                == [{"name": "http", "port": 8080, "targetPort": "http", "protocol": "TCP"}],
+                "live Service escaped qualified pod binding",
+            )
+        if public:
+            service_uid = services[name]["metadata"]["uid"]
+            contract.require(
+                contract.match(service_uid, contract.POD_UID), "public Service UID unavailable"
+            )
+            return service_uid
+        return None
+
+    def verify_public_endpoints(self, service_uid, pod):
+        name = contract.public_service_name(pod[1])
+        # Endpoint controller convergence can lag Service creation. A new UID-
+        # named service cannot inherit private Service endpoints during that lag.
+        for attempt in range(5):
+            current = self.kjson("-n", LANE, "get", "pod", pod[0])
+            contract.require(
+                current["metadata"]["uid"] == pod[1] and current["spec"]["nodeName"] == pod[2],
+                "qualified pod moved during public endpoint verification",
+            )
+            ips = {v["ip"] for v in current["status"].get("podIPs", [])} or {
+                current["status"]["podIP"]
+            }
+            ready = set()
+            slices = self.kjson(
+                "-n", LANE, "get", "endpointslices", "-l", "kubernetes.io/service-name=" + name
+            )["items"]
+            for item in slices:
+                meta = item["metadata"]
+                contract.require(
+                    meta["namespace"] == LANE
+                    and meta["labels"]["kubernetes.io/service-name"] == name
+                    and any(
+                        ref["kind"] == "Service"
+                        and ref["name"] == name
+                        and ref["uid"] == service_uid
+                        for ref in meta["ownerReferences"]
+                    ),
+                    "stale or foreign public EndpointSlice",
+                )
+                contract.require(
+                    item["ports"] == [{"name": "http", "protocol": "TCP", "port": 8080}],
+                    "public EndpointSlice port drift",
+                )
+                for endpoint in item["endpoints"]:
+                    ref = endpoint["targetRef"]
+                    contract.require(
+                        ref["kind"] == "Pod"
+                        and ref["uid"] == pod[1]
+                        and ref["name"] == pod[0]
+                        and ref.get("namespace") == LANE
+                        and endpoint.get("nodeName") == pod[2]
+                        and bool(endpoint["addresses"])
+                        and set(endpoint["addresses"]) <= ips,
+                        "unqualified public endpoint",
+                    )
+                    conditions = endpoint["conditions"]
+                    if (
+                        conditions.get("ready") is True
+                        and conditions.get("terminating") is not True
+                    ):
+                        ready.update(endpoint["addresses"])
+            if ready:
+                return
+            if attempt < 4:
+                time.sleep(1)
+        raise contract.PreviewError("no ready network-qualified public endpoint")
+
+    def verify_qualified_label(self, pod):
+        actual = self.kjson("-n", LANE, "get", "pod", pod[0])
+        contract.require(
+            actual["metadata"]["uid"] == pod[1]
+            and actual["spec"]["nodeName"] == pod[2]
+            and actual["metadata"]["labels"].get(contract.ACTIVATION_LABEL) == pod[1],
+            "network-qualified pod label changed",
+        )
+
+    def bind_qualified_pod(self, pod):
+        # The public Service selects this exact admitted pod only. The label is
+        # deliberately absent from the Deployment template, so replacements
+        # cannot become endpoints without a fresh, explicit qualification.
+        contract.require(
+            contract.match(pod[1], contract.POD_UID) and pod[1] != contract.PLAN_POD_UID,
+            "actual qualified pod UID required",
+        )
+        patch = [
+            {"op": "test", "path": "/metadata/uid", "value": pod[1]},
+            {"op": "test", "path": "/spec/nodeName", "value": pod[2]},
+            {
+                "op": "add",
+                "path": "/metadata/labels/dspace.dev~1qualified-pod-uid",
+                "value": pod[1],
+            },
+        ]
+        self.read(
+            self.kube
+            + ["-n", LANE, "patch", "pod", pod[0], "--type=json", "-p", json.dumps(patch)],
+            timeout=30,
+        )
+        self.verify_qualified_label(pod)
+
+    def withdraw_live_ingress(self, uid):
+        # Approved activation includes withdrawing only its own reviewed route
+        # if the post-activation proof fails. Do not touch DNS or any other lane.
+        rows = self.kjson("-n", LANE, "get", "ingress")["items"]
+        if not rows:
+            return
+        self.verify_live_ingress(True, uid)
+        self.read(
+            self.kube + ["-n", LANE, "delete", "ingress", LANE, "--wait=true", "--timeout=30s"],
+            timeout=45,
+        )
+        self.verify_live_ingress(False)
+
+    def verify_helm_artifact(self, receipt, public, uid=None):
         values = contract.unique_json(self.read(self.helm + ["get", "values", LANE, "-o", "json"]))
         contract.require(
-            values == contract.chart_values(receipt, public), "stored preview values drifted"
+            values == contract.chart_values(receipt, public, uid), "stored preview values drifted"
         )
-        contract.validate_render(self.read(self.helm + ["get", "manifest", LANE]), receipt, public)
+        contract.validate_render(
+            self.read(self.helm + ["get", "manifest", LANE]), receipt, public, uid
+        )
 
     def runtime_pod(self, receipt, config_digest):
         dep = self.kjson("-n", LANE, "get", "deployment", LANE)
@@ -673,6 +830,7 @@ def main(argv=None):
             "chartSourceRevision": a.chart_source,
             "chartArchiveDigest": a.chart_digest,
             "publicIngress": public,
+            "activationBinding": "pending-actual-qualified-pod" if public else "none",
             "confirmation": confirm,
             "mutationPerformed": False,
         }
@@ -750,6 +908,7 @@ def main(argv=None):
                 )
                 target.verify_helm_artifact(receipt, False)
                 target.verify_live_ingress(False)
+                target.verify_live_service(False)
                 current = target.runtime_pod(receipt, configs["arm64"])
                 target.probe_runtime(current, receipt)
                 targets = contract.unique_json(contract.bounded_file(a.network_targets, 16 * 1024))
@@ -770,30 +929,76 @@ def main(argv=None):
             target.release_revision(a.expected_revision)
             target.inventory(a.expected_revision)
             target.hostname_collisions()
+            uid = None
+            if public:
+                uid = current[1]
+                # Offline plans use only a visibly synthetic UID. Render and
+                # verify the exact qualified UID before any public mutation.
+                contract.require(uid != contract.PLAN_POD_UID, "placeholder cannot be activated")
+                values.write_text(json.dumps(contract.chart_values(receipt, True, uid)))
+                contract.render(archive, values, receipt, True, uid=uid)
+                mutation_started = True
+                target.bind_qualified_pod(current)
+                contract.require(
+                    target.runtime_pod(receipt, configs["arm64"]) == current,
+                    "preview pod changed before activation",
+                )
+                plan["activationBinding"] = "qualified-pod-uid"
             operation = "install" if a.action == "install" else "upgrade"
             # Rollback creates a revision from the reviewed artifact, not blind Helm history.
             mutation_started = True
-            target.read(
-                target.helm
-                + [
-                    operation,
-                    LANE,
-                    str(archive),
-                    "-f",
-                    str(values),
-                    "--atomic",
-                    "--wait",
-                    "--timeout",
-                    "5m",
-                ],
-                timeout=380,
-            )
-            target.release_revision(a.expected_revision + 1)
-            contract.require(target.verify_boundary(boundary), "boundary drift after Helm")
-            target.verify_helm_artifact(receipt, public)
-            target.verify_live_ingress(public)
-            pod = target.runtime_pod(receipt, configs["arm64"])
-            plan["runtime"] = target.probe_runtime(pod, receipt)
+            try:
+                target.read(
+                    target.helm
+                    + [
+                        operation,
+                        LANE,
+                        str(archive),
+                        "-f",
+                        str(values),
+                        "--atomic",
+                        "--wait",
+                        "--timeout",
+                        "5m",
+                    ],
+                    timeout=380,
+                )
+                target.release_revision(a.expected_revision + 1)
+                contract.require(target.verify_boundary(boundary), "boundary drift after Helm")
+                target.verify_helm_artifact(receipt, public, uid)
+                target.verify_live_ingress(public, uid)
+                service_uid = target.verify_live_service(public, uid)
+                pod = target.runtime_pod(receipt, configs["arm64"])
+                if public:
+                    contract.require(
+                        pod == current, "network-qualified pod changed after activation"
+                    )
+                    target.verify_qualified_label(current)
+                    target.verify_public_endpoints(service_uid, current)
+                plan["runtime"] = target.probe_runtime(pod, receipt)
+                if public:
+                    contract.require(
+                        target.runtime_pod(receipt, configs["arm64"]) == current,
+                        "network-qualified pod changed during final runtime verification",
+                    )
+                    target.verify_qualified_label(current)
+                    target.verify_public_endpoints(service_uid, current)
+            except Exception:
+                if public:
+                    try:
+                        target.withdraw_live_ingress(uid)
+                        print(
+                            "Activation withdrawn: preview Ingress absent; "
+                            "inspect Helm state before retry",
+                            file=sys.stderr,
+                        )
+                    except Exception:
+                        print(
+                            "STOP: could not verify preview Ingress withdrawal; "
+                            "inspect the isolated lane before retry",
+                            file=sys.stderr,
+                        )
+                raise
             plan["helmRevision"] = a.expected_revision + 1
             plan["mutationPerformed"] = True
             plan["publicHTTPSVerified"] = False

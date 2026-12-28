@@ -10,6 +10,9 @@
 {{- if eq .Values.imageIndexDigest .Values.imageArm64Digest }}
 {{- fail "A separate verified ARM64 child manifest is required" }}
 {{- end }}
+{{- if ne .Values.publicIngress (ne .Values.activationPodUID "") }}
+{{- fail "Public preview requires an exact qualified pod UID; private preview must not have one" }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -136,6 +139,28 @@ spec:
       protocol: TCP
 {{- if .Values.publicIngress }}
 ---
+# Never reuse private Service EndpointSlices for public traffic. The
+# UID-qualified Service's name and selector both bind the tested pod.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ printf "dspace-v33-preview-pub-%s" .Values.activationPodUID | quote }}
+  namespace: dspace-v33-preview
+  labels:
+    dspace.dev/environment: preview
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: dspace-v33-preview
+    app.kubernetes.io/instance: dspace-v33-preview
+    dspace.dev/environment: preview
+    dspace.dev/qualified-pod-uid: {{ .Values.activationPodUID | quote }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+---
 # External DNS may observe this object. Activate only after separate approval.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -154,7 +179,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: dspace-v33-preview
+                name: {{ printf "dspace-v33-preview-pub-%s" .Values.activationPodUID | quote }}
                 port:
                   number: 8080
 {{- end }}

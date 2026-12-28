@@ -6,3 +6,6 @@ imageArm64Digest: ""
 buildVersion: ""
 # Must stay false until separately approved public activation.
 publicIngress: false
+# Only the actual network-qualified live pod gets this selector label. Never
+# put it on the Deployment template: a replacement cannot inherit public access.
+activationPodUID: ""

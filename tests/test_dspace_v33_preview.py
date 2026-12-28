@@ -108,6 +108,9 @@ def helm():
     if path is None:
         if os.environ.get("DSPACE_PREVIEW_REQUIRE_HELM") == "1":
             pytest.fail("dedicated preview contract requires Helm")
+        # TODO: Provide pinned Helm in the general Python-only test job as well.
+        # Root cause: General Python test jobs do not install Helm.
+        # Estimated fix: Install Helm 3.17.3 there; dedicated preview CI already requires it.
         pytest.skip("ordinary Python-only CI has no Helm; dedicated preview CI runs this contract")
     return path
 
@@ -260,6 +263,8 @@ def test_actual_chart_archive_and_render(helm, archive, tmp_path, receipt):
         docs = c.validate_render(rendered, receipt, public)
         assert ("Ingress" in docs) == public
         assert docs["Service"]["spec"]["selector"] == c.SELECTOR
+        if public:
+            assert docs["PublicService"]["spec"]["selector"] == c.service_selector(True)
         assert docs["Deployment"]["spec"]["replicas"] == 1
         assert docs["Deployment"]["spec"]["template"]["spec"]["containers"][0]["image"].endswith(
             receipt["imageArm64Digest"]
@@ -526,11 +531,14 @@ def test_readonly_preflight_and_guarded_apply_sequence(local_plan, receipt, monk
         def hostname_collisions(self):
             calls.append("hostnames")
 
-        def verify_helm_artifact(self, r, public):
+        def verify_helm_artifact(self, r, public, uid=None):
             calls.append(("artifact", public))
 
-        def verify_live_ingress(self, public):
+        def verify_live_ingress(self, public, uid=None):
             calls.append(("ingress", public))
+
+        def verify_live_service(self, public, uid=None):
+            calls.append(("service", public))
 
         def runtime_pod(self, r, config):
             calls.append("pod")
@@ -566,7 +574,13 @@ def test_readonly_preflight_and_guarded_apply_sequence(local_plan, receipt, monk
     assert mutations[1][3:5] == ("install", c.LANE)
     assert "--atomic" in mutations[1] and "--namespace" in mutations[1]
     assert calls.index(("revision", 0)) < calls.index(mutations[1]) < calls.index(("revision", 1))
-    assert calls[-4:] == [("artifact", False), ("ingress", False), "pod", "runtime"]
+    assert calls[-5:] == [
+        ("artifact", False),
+        ("ingress", False),
+        ("service", False),
+        "pod",
+        "runtime",
+    ]
 
 
 def test_activation_and_rollback_fail_before_mutation_when_proof_missing(
@@ -822,3 +836,392 @@ def test_only_owner_cli_identity_is_accepted():
     op.verify_operator_identity(lambda *a, **kw: b"futuroptimist\n")
     with pytest.raises(c.PreviewError, match="owner account"):
         op.verify_operator_identity(lambda *a, **kw: b"other-user\n")
+
+
+QUALIFIED_UID = "11111111-1111-4111-8111-111111111111"
+REPLACEMENT_UID = "22222222-2222-4222-8222-222222222222"
+
+
+def test_public_service_matches_only_qualified_live_pod(helm, archive, tmp_path, receipt):
+    values = tmp_path / "activate-values.json"
+    values.write_bytes(raw(c.chart_values(receipt, True, QUALIFIED_UID)))
+    result = c.command(
+        [helm, "template", c.LANE, str(archive), "--namespace", c.LANE, "-f", str(values)]
+    )
+    docs = c.validate_render(result, receipt, True, QUALIFIED_UID)
+    pod_labels = docs["Deployment"]["spec"]["template"]["metadata"]["labels"]
+    selector = docs["PublicService"]["spec"]["selector"]
+    assert docs["Service"]["spec"]["selector"] == c.SELECTOR
+    assert docs["PublicService"]["metadata"]["name"] == c.public_service_name(QUALIFIED_UID)
+    assert docs["Ingress"]["spec"]["rules"][0]["http"]["paths"][0]["backend"]["service"][
+        "name"
+    ] == c.public_service_name(QUALIFIED_UID)
+    assert c.ACTIVATION_LABEL not in pod_labels  # Any replacement starts with these labels.
+    assert selector == dict(pod_labels, **{c.ACTIVATION_LABEL: QUALIFIED_UID})
+    assert not all(pod_labels.get(k) == v for k, v in selector.items())
+    assert all(
+        dict(pod_labels, **{c.ACTIVATION_LABEL: QUALIFIED_UID}).get(k) == v
+        for k, v in selector.items()
+    )
+    assert not all(
+        dict(pod_labels, **{c.ACTIVATION_LABEL: REPLACEMENT_UID}).get(k) == v
+        for k, v in selector.items()
+    )
+    with pytest.raises(c.PreviewError):
+        c.validate_render(result, receipt, True, REPLACEMENT_UID)
+    with pytest.raises(c.PreviewError):
+        c.chart_values(receipt, False, QUALIFIED_UID)
+
+
+def test_exact_pod_label_patch_and_route_withdrawal(helm, archive, tmp_path, receipt):
+    target = object.__new__(op.Staging)
+    target.kube = ["kubectl"]
+    pod = ("preview-pod", QUALIFIED_UID, "arm64-node")
+    actual = {
+        "metadata": {"uid": QUALIFIED_UID, "labels": {c.ACTIVATION_LABEL: QUALIFIED_UID}},
+        "spec": {"nodeName": "arm64-node"},
+    }
+    ingress = c.validate_render(
+        actual_render(helm, archive, tmp_path, receipt, True), receipt, True
+    )["Ingress"]
+    live = [ingress]
+    calls = []
+
+    def kjson(*args):
+        return actual if "pod" in args else {"items": live}
+
+    def read(argv, **kwargs):
+        calls.append(argv)
+        if "delete" in argv:
+            live.clear()
+        return b""
+
+    target.kjson = kjson
+    target.read = read
+    target.bind_qualified_pod(pod)
+    patch = json.loads(calls[0][-1])
+    assert patch == [
+        {"op": "test", "path": "/metadata/uid", "value": QUALIFIED_UID},
+        {"op": "test", "path": "/spec/nodeName", "value": "arm64-node"},
+        {
+            "op": "add",
+            "path": "/metadata/labels/dspace.dev~1qualified-pod-uid",
+            "value": QUALIFIED_UID,
+        },
+    ]
+    assert calls[0][1:5] == ["-n", c.LANE, "patch", "pod"]
+    with pytest.raises(c.PreviewError, match="actual qualified pod"):
+        target.bind_qualified_pod(("bad", c.PLAN_POD_UID, "node"))
+    target.withdraw_live_ingress(c.PLAN_POD_UID)
+    assert not live and calls[-1][1:6] == ["-n", c.LANE, "delete", "ingress", c.LANE]
+    before = len(calls)
+    target.withdraw_live_ingress(c.PLAN_POD_UID)
+    assert len(calls) == before
+
+
+@pytest.mark.parametrize("replace_after_helm", [False, True])
+def test_activation_apply_orders_network_proof_and_never_accepts_replacement(
+    local_plan, receipt, monkeypatch, capsys, tmp_path, replace_after_helm
+):
+    coords, chart_digest = local_plan
+    calls = []
+    values_seen = []
+    monkeypatch.setattr(c, "verify_workflow", lambda *a: None)
+    monkeypatch.setattr(c, "verify_registry", lambda r: {"arm64": "sha256:" + "4" * 64})
+    monkeypatch.setattr(op, "verify_operator_identity", lambda: None)
+    monkeypatch.setattr(op, "dns_state", lambda: "not-resolved")
+    targets = tmp_path / "targets.json"
+    targets.write_text('{"fixture":true}')
+    current = ("pod-before", QUALIFIED_UID, "node-a")
+    replacement = ("pod-after", REPLACEMENT_UID, "node-b")
+
+    class Target:
+        helm = ["helm", "--namespace", c.LANE]
+        kube = ["kubectl", "--context", op.CONTEXT]
+        public = False
+
+        def __init__(self, cfg):
+            pass
+
+        def preflight(self, boundary, expected):
+            return {
+                "namespacePrepared": True,
+                "existingPreviewIngress": False,
+                "mutationPerformed": False,
+            }
+
+        def verify_helm_artifact(self, r, public, uid=None):
+            calls.append(("artifact", public, uid))
+
+        def verify_live_ingress(self, public, uid=None):
+            calls.append(("ingress", public))
+
+        def verify_live_service(self, public, uid=None):
+            calls.append(("service", public, uid))
+            return "33333333-3333-4333-8333-333333333333" if public else None
+
+        def verify_public_endpoints(self, service_uid, pod):
+            assert service_uid == "33333333-3333-4333-8333-333333333333"
+            calls.append(("endpoints", pod))
+
+        def runtime_pod(self, *a):
+            return replacement if self.public and replace_after_helm else current
+
+        def probe_runtime(self, pod, r):
+            calls.append(("runtime", pod))
+            return {"revision": SHA}
+
+        def prove_egress(self, pod, t):
+            calls.append(("egress", pod))
+            assert t == {"fixture": True}
+            return ["fixture"]
+
+        def bind_qualified_pod(self, pod):
+            calls.append(("bind", pod))
+            assert not self.public
+
+        def verify_qualified_label(self, pod):
+            calls.append(("label", pod))
+
+        def verify_boundary(self, b):
+            return True
+
+        def release_revision(self, r):
+            calls.append(("revision", r))
+
+        def inventory(self, r):
+            pass
+
+        def hostname_collisions(self):
+            pass
+
+        def read(self, argv, **kw):
+            calls.append("helm")
+            self.public = True
+            values_seen.append(json.loads(Path(argv[argv.index("-f") + 1]).read_text()))
+            return b""
+
+        def withdraw_live_ingress(self, uid):
+            assert uid == QUALIFIED_UID
+            calls.append("withdraw")
+            self.public = False
+
+    monkeypatch.setattr(op, "Staging", Target)
+    approval = c.confirmation(receipt, "activate", 1, chart_digest)
+    rc = op.main(
+        [
+            "apply",
+            *coords,
+            "--action",
+            "activate",
+            "--expected-revision",
+            "1",
+            "--confirm",
+            approval,
+            "--maintenance-approved",
+            "after-soak",
+            "--network-targets",
+            str(targets),
+        ]
+    )
+    assert values_seen == [c.chart_values(receipt, True, QUALIFIED_UID)]
+    assert (
+        calls.index(("runtime", current))
+        < calls.index(("egress", current))
+        < calls.index(("bind", current))
+        < calls.index("helm")
+    )
+    assert ("artifact", True, QUALIFIED_UID) in calls and ("service", True, QUALIFIED_UID) in calls
+    captured = capsys.readouterr()
+    if replace_after_helm:
+        assert (
+            rc == 2
+            and "withdraw" in calls
+            and not captured.out
+            and "changed after activation" in captured.err
+        )
+    else:
+        assert rc == 0 and "withdraw" not in calls
+        assert json.loads(captured.out)["activationBinding"] == "qualified-pod-uid"
+
+
+def test_valid_retained_private_receipt_rollback_applies_private_values(
+    local_plan, receipt, monkeypatch, capsys, tmp_path
+):
+    coords, chart_digest = local_plan
+    calls = []
+    monkeypatch.setattr(c, "verify_workflow", lambda *a: None)
+    monkeypatch.setattr(c, "verify_registry", lambda r: {"arm64": "sha256:" + "4" * 64})
+    monkeypatch.setattr(op, "verify_operator_identity", lambda: None)
+    monkeypatch.setattr(op, "dns_state", lambda: "not-resolved")
+    prior = {
+        "namespace": c.LANE,
+        "release": c.LANE,
+        "environment": "preview",
+        "mutationPerformed": True,
+        "artifactRegistryVerified": True,
+        "publicIngress": False,
+        "sourceRevision": SHA,
+        "image": c.image_spec(receipt),
+        "chartArchiveDigest": chart_digest,
+        "chartSourceRevision": CHART_SHA,
+        "helmRevision": 1,
+        "runtime": {
+            "revision": SHA,
+            "ready": True,
+            "qaDisabled": True,
+            "proxyDisabled": True,
+            "relayDisabled": True,
+        },
+    }
+    proof = tmp_path / "previous.json"
+    proof.write_bytes(raw(prior))
+
+    class Target:
+        helm = ["helm", "--namespace", c.LANE]
+
+        def __init__(self, cfg):
+            pass
+
+        def preflight(self, boundary, expected):
+            return {
+                "namespacePrepared": True,
+                "existingPreviewIngress": True,
+                "mutationPerformed": False,
+            }
+
+        def verify_boundary(self, b):
+            return True
+
+        def release_revision(self, n):
+            calls.append(("revision", n))
+
+        def inventory(self, r):
+            pass
+
+        def hostname_collisions(self):
+            pass
+
+        def read(self, argv, **kw):
+            calls.append(tuple(argv[:5]))
+            assert json.loads(Path(argv[argv.index("-f") + 1]).read_text()) == c.chart_values(
+                receipt, False
+            )
+            return b""
+
+        def verify_helm_artifact(self, r, public, uid=None):
+            assert not public and uid is None
+
+        def verify_live_ingress(self, public, uid=None):
+            assert not public
+
+        def verify_live_service(self, public, uid=None):
+            assert not public and uid is None
+
+        def runtime_pod(self, *a):
+            return ("pod", QUALIFIED_UID, "node")
+
+        def probe_runtime(self, *a):
+            return {"revision": SHA}
+
+    monkeypatch.setattr(op, "Staging", Target)
+    approval = c.confirmation(receipt, "rollback", 2, chart_digest)
+    args = [
+        "apply",
+        *coords,
+        "--action",
+        "rollback",
+        "--expected-revision",
+        "2",
+        "--confirm",
+        approval,
+        "--maintenance-approved",
+        "after-soak",
+        "--rollback-proof",
+        str(proof),
+    ]
+    assert op.main(args) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["publicIngress"] is False and out["helmRevision"] == 3
+    assert calls == [
+        ("revision", 2),
+        ("helm", "--namespace", c.LANE, "upgrade", c.LANE),
+        ("revision", 3),
+    ]
+    prior["runtime"]["qaDisabled"] = False
+    proof.write_bytes(raw(prior))
+    calls.clear()
+    assert op.main(args) == 2 and not calls and "rollback receipt" in capsys.readouterr().err
+
+
+def test_public_endpoint_slice_uses_unique_service_owner_and_qualified_pod(
+    helm, archive, tmp_path, receipt
+):
+    values = tmp_path / "public-values.json"
+    values.write_bytes(raw(c.chart_values(receipt, True, QUALIFIED_UID)))
+    docs = c.validate_render(
+        c.command(
+            [helm, "template", c.LANE, str(archive), "--namespace", c.LANE, "-f", str(values)]
+        ),
+        receipt,
+        True,
+        QUALIFIED_UID,
+    )
+    private = docs["Service"]
+    public = docs["PublicService"]
+    service_uid = "33333333-3333-4333-8333-333333333333"
+    public["metadata"]["uid"] = service_uid
+    service_name = c.public_service_name(QUALIFIED_UID)
+    assert service_name != c.LANE and service_name != c.public_service_name(REPLACEMENT_UID)
+    pod = ("test-pod", QUALIFIED_UID, "node-a")
+    live_pod = {
+        "metadata": {"uid": QUALIFIED_UID},
+        "spec": {"nodeName": "node-a"},
+        "status": {"podIP": "10.42.0.2"},
+    }
+    slice_obj = {
+        "metadata": {
+            "namespace": c.LANE,
+            "labels": {"kubernetes.io/service-name": service_name},
+            "ownerReferences": [{"kind": "Service", "name": service_name, "uid": service_uid}],
+        },
+        "ports": [{"name": "http", "protocol": "TCP", "port": 8080}],
+        "endpoints": [
+            {
+                "targetRef": {
+                    "kind": "Pod",
+                    "uid": QUALIFIED_UID,
+                    "name": "test-pod",
+                    "namespace": c.LANE,
+                },
+                "nodeName": "node-a",
+                "addresses": ["10.42.0.2"],
+                "conditions": {"ready": True},
+            }
+        ],
+    }
+    services = [private, public]
+    target = object.__new__(op.Staging)
+
+    def kjson(*args):
+        if "endpointslices" in args:
+            assert args[-1] == "kubernetes.io/service-name=" + service_name
+            return {"items": [slice_obj]}
+        if "service" in args:
+            return {"items": services}
+        return live_pod
+
+    target.kjson = kjson
+    assert target.verify_live_service(True, QUALIFIED_UID) == service_uid
+    target.verify_public_endpoints(service_uid, pod)
+    slice_obj["metadata"]["ownerReferences"][0]["uid"] = "stale-service-uid"
+    with pytest.raises(c.PreviewError, match="stale or foreign"):
+        target.verify_public_endpoints(service_uid, pod)
+    slice_obj["metadata"]["ownerReferences"][0]["uid"] = service_uid
+    slice_obj["endpoints"][0]["targetRef"]["uid"] = REPLACEMENT_UID
+    with pytest.raises(c.PreviewError, match="unqualified public endpoint"):
+        target.verify_public_endpoints(service_uid, pod)
+    services[:] = [private]
+    target.verify_live_service(False)
+    with pytest.raises(c.PreviewError, match="inventory"):
+        target.verify_live_service(True, QUALIFIED_UID)

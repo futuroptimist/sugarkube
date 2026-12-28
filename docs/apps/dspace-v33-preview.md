@@ -15,7 +15,7 @@ and [DSPACE release runbook](dspace.md) for the distinction from staging.
 | Boundary | Preview lane |
 | --- | --- |
 | Cluster | Explicit staging context `sugar-staging`, all node labels `sugarkube-int` |
-| Namespace / release / service | `dspace-v33-preview` (not `dspace`) |
+| Namespace / release / private Service | `dspace-v33-preview` (not `dspace`) |
 | Application | `DSPACE_ENV=preview`, QA cheats disabled, server chat proxy disabled |
 | Image | `ghcr.io/democratizedspace/dspace-preview:v3.3-<full-sha>@<verified-arm64-child-digest>` |
 | Chart | Separate local `dspace-v33-preview` chart 0.1.0, exact source and archive hash |
@@ -178,8 +178,23 @@ negative checks from the exact preview pod. All samples must be blocked,
 including node-local API and DNS. This test does not prove the behavior of
 arbitrary network destinations or guarantee protection from a privileged node
 administrator. The exact namespace/pod/release are checked again before the
-Ingress is enabled. If a sample fails, retain the private candidate and review
-network isolation or use a separate cluster; never loosen the gate.
+Ingress is enabled. On activation, the guard renders the Service against the
+actual qualified pod UID, atomically labels only that UID on the proven node,
+and creates a separate UID-named public Service and its single reviewed Ingress.
+The private Service remains unchanged; its existing endpoint records cannot be
+reused for public traffic. The guard verifies ownership and ready target identity
+of the public EndpointSlice records against the actual qualified pod and node.
+The Deployment template never carries the qualification label. A replacement
+pod therefore cannot receive public requests, even if it appears between the
+network test and the final runtime verification or later restarts on a new node.
+The offline public plan contains only a synthetic UID; it is replaced with the
+actual qualified identity before a live operation. If a post-activation proof
+fails, the guard withdraws the reviewed preview Ingress (not DNS), verifies its
+absence and stops; inspect isolated Helm state before retrying. If a replacement
+occurs later, the public Service has no qualified endpoint. Restore the lane to
+private and qualify the new pod before reactivating. If a sample fails, retain
+the private candidate and review network isolation or use a separate cluster;
+never loosen the gate.
 
 Once separately approved DNS, tunnel and TLS routing is complete, verify the
 actual public HTTPS root, `/healthz`, `/config.json`, `/build-info.json`, browser

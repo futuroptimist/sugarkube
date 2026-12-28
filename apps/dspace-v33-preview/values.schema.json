@@ -2,13 +2,42 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
-  "required": ["sourceRevision", "imageTag", "imageIndexDigest", "imageArm64Digest", "buildVersion", "publicIngress"],
+  "required": [
+    "sourceRevision",
+    "imageTag",
+    "imageIndexDigest",
+    "imageArm64Digest",
+    "buildVersion",
+    "publicIngress",
+    "activationPodUID"
+  ],
   "properties": {
-    "sourceRevision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
-    "imageTag": {"type": "string", "pattern": "^v3\\.3-[0-9a-f]{40}$"},
-    "imageIndexDigest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-    "imageArm64Digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-    "buildVersion": {"type": "string", "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+\\+[0-9a-f]{7}$"},
-    "publicIngress": {"type": "boolean"}
+    "sourceRevision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "imageTag": {
+      "type": "string",
+      "pattern": "^v3\\.3-[0-9a-f]{40}$"
+    },
+    "imageIndexDigest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "imageArm64Digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "buildVersion": {
+      "type": "string",
+      "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+\\+[0-9a-f]{7}$"
+    },
+    "publicIngress": {
+      "type": "boolean"
+    },
+    "activationPodUID": {
+      "type": "string",
+      "pattern": "^(|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+    }
   }
 }

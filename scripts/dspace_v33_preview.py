@@ -32,6 +32,10 @@ BOUNDARY = ROOT / "apps" / (LANE + "-boundary.yaml")
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SEMVER = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
+POD_UID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+ACTIVATION_LABEL = "dspace.dev/qualified-pod-uid"
+# Offline render only. A live apply replaces this with a verified actual pod UID.
+PLAN_POD_UID = "00000000-0000-0000-0000-000000000000"
 NUMBER = re.compile(r"[1-9]\d{0,19}")
 STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z")
 INDEX_TYPES = {
@@ -249,8 +253,29 @@ def image_spec(r):
     return f"{IMAGE}:{r['imageTag']}@{r['imageArm64Digest']}"
 
 
-def chart_values(r, public=False):
+def activation_uid(public, uid=None):
     require(type(public) is bool, "invalid ingress state")
+    if public:
+        uid = PLAN_POD_UID if uid is None else uid
+        require(match(uid, POD_UID), "invalid qualified pod UID")
+        return uid
+    require(uid in (None, ""), "private preview cannot bind a public pod")
+    return ""
+
+
+def public_service_name(uid=None):
+    return LANE + "-pub-" + activation_uid(True, uid)
+
+
+def service_selector(public, uid=None):
+    selector = dict(SELECTOR)
+    uid = activation_uid(public, uid)
+    if public:
+        selector[ACTIVATION_LABEL] = uid
+    return selector
+
+
+def chart_values(r, public=False, uid=None):
     return {
         "sourceRevision": r["sourceRevision"],
         "imageTag": r["imageTag"],
@@ -258,20 +283,33 @@ def chart_values(r, public=False):
         "imageArm64Digest": r["imageArm64Digest"],
         "buildVersion": r["buildVersion"],
         "publicIngress": public,
+        "activationPodUID": activation_uid(public, uid),
     }
 
 
-def validate_render(raw, r, public=False):
+def validate_render(raw, r, public=False, uid=None):
     docs = list(yaml.safe_load_all(raw))
-    objects = {o["kind"]: o for o in docs}
-    expected = {"ServiceAccount", "Deployment", "Service"} | ({"Ingress"} if public else set())
+    services = [o for o in docs if o["kind"] == "Service"]
+    objects = {o["kind"]: o for o in docs if o["kind"] != "Service"}
+    expected = {"ServiceAccount", "Deployment"} | ({"Ingress"} if public else set())
+    names = {LANE} | ({public_service_name(uid)} if public else set())
     require(
-        len(docs) == len(objects) and set(objects) == expected, "unexpected chart resource kind"
+        len(docs) == len(objects) + len(services)
+        and set(objects) == expected
+        and len(services) == len(names)
+        and {o["metadata"]["name"] for o in services} == names,
+        "unexpected chart resource kind or Service identity",
     )
     require(
-        all(o["metadata"]["name"] == LANE and o["metadata"]["namespace"] == LANE for o in docs),
+        all(o["metadata"]["name"] == LANE for o in objects.values())
+        and all(o["metadata"]["namespace"] == LANE for o in docs),
         "render escaped preview namespace or release",
     )
+    objects["Service"] = next(o for o in services if o["metadata"]["name"] == LANE)
+    if public:
+        objects["PublicService"] = next(
+            o for o in services if o["metadata"]["name"] == public_service_name(uid)
+        )
     account = objects["ServiceAccount"]
     require(
         account["automountServiceAccountToken"] is False and "secrets" not in account,
@@ -394,12 +432,21 @@ def validate_render(raw, r, public=False):
         objects["Service"]["spec"]
         == {
             "type": "ClusterIP",
-            "selector": SELECTOR,
+            "selector": service_selector(False),
             "ports": [{"name": "http", "port": 8080, "targetPort": "http", "protocol": "TCP"}],
         },
         "service scope drift",
     )
     if public:
+        require(
+            objects["PublicService"]["spec"]
+            == {
+                "type": "ClusterIP",
+                "selector": service_selector(True, uid),
+                "ports": [{"name": "http", "port": 8080, "targetPort": "http", "protocol": "TCP"}],
+            },
+            "public Service scope drift",
+        )
         ingress = objects["Ingress"]
         require(
             "annotations" not in ingress["metadata"]
@@ -415,7 +462,10 @@ def validate_render(raw, r, public=False):
                                     "path": "/",
                                     "pathType": "Prefix",
                                     "backend": {
-                                        "service": {"name": LANE, "port": {"number": 8080}}
+                                        "service": {
+                                            "name": public_service_name(uid),
+                                            "port": {"number": 8080},
+                                        }
                                     },
                                 }
                             ]
@@ -555,9 +605,9 @@ def confirmation(r, action, expected_revision, chart_digest):
     return f"{LANE}:{action}:{expected_revision}:{r['sourceRevision']}:{chart_digest}"
 
 
-def render(archive, values_path, receipt, public, read=command):
+def render(archive, values_path, receipt, public, read=command, uid=None):
     raw = read(
         ["helm", "template", LANE, str(archive), "--namespace", LANE, "-f", str(values_path)]
     )
-    validate_render(raw, receipt, public)
+    validate_render(raw, receipt, public, uid)
     return raw
