@@ -1,0 +1,8 @@
+# Populated only from the checked preview image receipt by the guarded planner.
+sourceRevision: ""
+imageTag: ""
+imageIndexDigest: ""
+imageArm64Digest: ""
+buildVersion: ""
+# Must stay false until separately approved public activation.
+publicIngress: false

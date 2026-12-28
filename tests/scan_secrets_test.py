@@ -228,3 +228,11 @@ def test_main_skips_when_no_diff(monkeypatch, scan_secrets, capsys):
     monkeypatch.setattr(scan_secrets.sys, "stdin", io.StringIO(""))
     assert scan_secrets.main() == 0
     assert "No diff provided" in capsys.readouterr().err
+
+
+def test_disabled_service_account_mount_is_not_a_credential(scan_secrets):
+    key = "automountServiceAccountToken"
+    assert scan_secrets.regex_scan([f"+  {key}: false"]) is False
+    assert scan_secrets.regex_scan([f"+  {key}: true"]) is True
+    assert scan_secrets.regex_scan([f"+  {key}: unexpected-value"]) is True
+    assert scan_secrets.regex_scan([f"+  {key}: false # trailing content"]) is True

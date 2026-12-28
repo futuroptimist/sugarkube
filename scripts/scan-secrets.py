@@ -46,6 +46,8 @@ HEALTHCHECKS_UUID = re.compile(
 SAFE_PLACEHOLDERS = (
     re.compile(r"^\+\s*passwordKey:\s*admin-password\s*$"),
     re.compile(r"^\+\s*-\s*Password key:\s*`admin-password`\.\s*$"),
+    # Explicitly disabling Kubernetes service account token mounting is not a credential.
+    re.compile(r"^\+\s*automountServiceAccountToken:\s*false\s*$"),
 )
 
 
