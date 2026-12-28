@@ -1,0 +1,64 @@
+# Separate owner-managed namespace boundary, NOT part of cluster reconciliation.
+# Create before the application; never delete automatically or as part of Helm rollback.
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: dspace-v33-preview
+      labels:
+        sugarkube.dev/lane: dspace-v33-preview
+        pod-security.kubernetes.io/enforce: restricted
+        pod-security.kubernetes.io/audit: restricted
+        pod-security.kubernetes.io/warn: restricted
+  - apiVersion: v1
+    kind: ResourceQuota
+    metadata:
+      name: dspace-v33-preview
+      namespace: dspace-v33-preview
+    spec:
+      hard:
+        pods: "1"
+        requests.cpu: 500m
+        requests.memory: 768Mi
+        requests.ephemeral-storage: 32Mi
+        limits.cpu: "1"
+        limits.memory: 1536Mi
+        limits.ephemeral-storage: 128Mi
+        persistentvolumeclaims: "0"
+        services.nodeports: "0"
+        services.loadbalancers: "0"
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: dspace-v33-preview-default-deny
+      namespace: dspace-v33-preview
+    spec:
+      podSelector: {}
+      policyTypes: [Ingress, Egress]
+      ingress: []
+      egress: []
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: dspace-v33-preview-traefik
+      namespace: dspace-v33-preview
+    spec:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: dspace-v33-preview
+          app.kubernetes.io/instance: dspace-v33-preview
+          dspace.dev/environment: preview
+      policyTypes: [Ingress]
+      ingress:
+        - from:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: kube-system
+              podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: traefik
+          ports:
+            - protocol: TCP
+              port: 8080

@@ -1,0 +1,11 @@
+# Populated only from the checked preview image receipt by the guarded planner.
+sourceRevision: ""
+imageTag: ""
+imageIndexDigest: ""
+imageArm64Digest: ""
+buildVersion: ""
+# Must stay false until separately approved public activation.
+publicIngress: false
+# Only the actual network-qualified live pod gets this selector label. Never
+# put it on the Deployment template: a replacement cannot inherit public access.
+activationPodUID: ""

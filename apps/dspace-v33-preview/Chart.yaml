@@ -1,0 +1,6 @@
+apiVersion: v2
+appVersion: branch-v3.3-preview
+description: Isolated, manually qualified DSPACE v3.3 preview (not the release candidate)
+name: dspace-v33-preview
+type: application
+version: 0.1.0

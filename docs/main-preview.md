@@ -119,6 +119,12 @@ Do not enable automation until that provider-specific switch is verified.
   configuration here. Do not add preview as an alias for the existing
   Sugarkube staging or production app recipes.
 
+## Dedicated DSPACE v3.3 preview preparation
+
+The separate [DSPACE v3.3 preview lane](apps/dspace-v33-preview.md) provides
+a manually qualified chart and isolation boundary. It is not yet deployed and
+does not replace canonical staging or the proposed main-preview controller.
+
 ## First rollout checks
 
 - Preview serves a known main SHA and succeeds on mobile with no local
