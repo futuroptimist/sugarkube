@@ -41,6 +41,13 @@ alertmanager:
             - severity="critical"
         - receiver: pagerduty-dspace
           matchers:
+            - alertname=~"^(DspaceApplicationUnavailable|DspaceHttp5xxRatioHigh|DspaceHttpLatencyRegression|DspaceTokenplaceDependencyFailureRatioHigh|DspaceChatTimeoutOrRateLimitSpike|DspaceRepeatedPodRestarts)$"
+            - application="dspace"
+            - environment="staging"
+            - cluster="sugarkube-int"
+            - severity="critical"
+        - receiver: pagerduty-dspace
+          matchers:
             - alertname="CloudflareTunnelNoHealthyConnections"
             - environment="staging"
             - cluster="sugarkube-int"

@@ -22,6 +22,9 @@ PROD = ROOT / "clusters" / "prod" / "observability" / "kube-prometheus-stack.val
 CANONICAL_DSPACE_RULES = (
     ROOT / "platform" / "observability" / "rules" / "dspace-release-integrity.yaml"
 )
+CANONICAL_DSPACE_RELEASE_GATES = (
+    ROOT / "platform" / "observability" / "rules" / "dspace-release-gates-staging.yaml"
+)
 CANONICAL_CLOUDFLARE_RULES = (
     ROOT / "platform" / "observability" / "rules" / "cloudflare-tunnel.yaml"
 )
@@ -63,6 +66,20 @@ DSPACE_ALERT_NAMES = (
     "DspaceChatSyntheticFailed",
     "DspaceMetricsTargetDown",
 )
+DSPACE_RELEASE_GATE_NAMES = (
+    "DspaceApplicationUnavailable",
+    "DspaceHttp5xxRatioHigh",
+    "DspaceHttpLatencyRegression",
+    "DspaceTokenplaceDependencyFailureRatioHigh",
+    "DspaceChatTimeoutOrRateLimitSpike",
+    "DspaceRepeatedPodRestarts",
+)
+DSPACE_RELEASE_GATE_MATCHER = 'alertname=~"^(' + "|".join(DSPACE_RELEASE_GATE_NAMES) + ')$"'
+DSPACE_RELEASE_GATE_ROUTE = {
+    "receiver": "pagerduty-dspace",
+    "matchers": [DSPACE_RELEASE_GATE_MATCHER, 'application="dspace"', 'environment="staging"',
+                 'cluster="sugarkube-int"', 'severity="critical"'],
+}
 DANIELSMITH_VISITOR_ALERT = "DanielsmithVisitorJourneyFailed"
 
 
@@ -348,7 +365,8 @@ def test_chart_version_and_values_define_shared_staging_and_production_baseline(
         "group_interval": None,
         "repeat_interval": None,
     }
-    assert route["routes"][2] == {
+    assert route["routes"][1] == DSPACE_RELEASE_GATE_ROUTE
+    assert route["routes"][3] == {
         "receiver": "pagerduty-synthetic-test",
         "matchers": [
             'alertname="SugarkubePagerDutyIsolatedTest"',
@@ -360,7 +378,7 @@ def test_chart_version_and_values_define_shared_staging_and_production_baseline(
     dspace_route = route["routes"][0]
     assert dspace_route["receiver"] == "pagerduty-dspace"
     assert dspace_route["matchers"][0] == DSPACE_ALERT_MATCHER
-    watchdog_route = route["routes"][3]
+    watchdog_route = route["routes"][4]
     assert watchdog_route["receiver"] == "healthchecks-watchdog"
     assert watchdog_route["repeat_interval"] == "5m"
     pagerduty_receiver = next(
@@ -463,6 +481,13 @@ stringData:
         - receiver: pagerduty-dspace
           matchers:
             - '{DSPACE_ALERT_MATCHER}'
+            - 'environment="staging"'
+            - 'cluster="sugarkube-int"'
+            - 'severity="critical"'
+        - receiver: pagerduty-dspace
+          matchers:
+            - '{DSPACE_RELEASE_GATE_MATCHER}'
+            - 'application="dspace"'
             - 'environment="staging"'
             - 'cluster="sugarkube-int"'
             - 'severity="critical"'
@@ -713,7 +738,7 @@ def test_print_resolved_reports_complete_stable_source_chain(tmp_path):
     assert result.returncode == 0
 
     sources = [
-        str(COMMON), str(STAGING), str(CANONICAL_DSPACE_RULES),
+        str(COMMON), str(STAGING), str(CANONICAL_DSPACE_RULES), str(CANONICAL_DSPACE_RELEASE_GATES),
         str(CANONICAL_DANIELSMITH_VISITOR_RULES), str(DASHBOARD),
     ]
     positions = [result.stdout.index(source) for source in sources]
@@ -754,6 +779,7 @@ def test_operations_runbook_describes_dspace_operator_contract():
 def test_dspace_rules_have_one_canonical_source_and_exact_overlay(tmp_path):
     staging = yaml_load(STAGING)
     assert "dspace-release-integrity" not in staging["additionalPrometheusRulesMap"]
+    assert "dspace-release-gates-staging" not in staging["additionalPrometheusRulesMap"]
 
     result, audit = run_helper(tmp_path, "render")
     assert result.returncode == 0
@@ -761,6 +787,7 @@ def test_dspace_rules_have_one_canonical_source_and_exact_overlay(tmp_path):
     assert overlay == {
         "additionalPrometheusRulesMap": {
             "dspace-release-integrity": yaml_load(CANONICAL_DSPACE_RULES),
+            "dspace-release-gates-staging": yaml_load(CANONICAL_DSPACE_RELEASE_GATES),
             "cloudflare-tunnel": yaml_load(CANONICAL_CLOUDFLARE_RULES),
             "danielsmith-visitor-journey": visitor_rules_for("staging"),
             "danielsmith-github-cache": cache_rules_for("staging"),
@@ -775,7 +802,9 @@ def test_dspace_rules_have_one_canonical_source_and_exact_overlay(tmp_path):
 def test_prod_rules_overlay_ignores_invalid_staging_only_rules(tmp_path):
     originals = {
         path: path.read_text(encoding="utf-8")
-        for path in (CANONICAL_DSPACE_RULES, CANONICAL_CLOUDFLARE_RULES)
+        for path in (
+            CANONICAL_DSPACE_RULES, CANONICAL_DSPACE_RELEASE_GATES, CANONICAL_CLOUDFLARE_RULES,
+        )
     }
     try:
         for path in originals:
@@ -946,7 +975,7 @@ def test_watchdog_documentation_timing_matches_configuration():
         assert f"just observability-watchdog-{recipe} env=staging" in operations
 
     staging = yaml_load(STAGING)
-    route = staging["alertmanager"]["config"]["route"]["routes"][3]
+    route = staging["alertmanager"]["config"]["route"]["routes"][4]
     assert route["repeat_interval"] == "5m"
     assert re.search(r"five-minute period and\s+two-minute grace", operations)
     assert re.search(r"eight-minute Alertmanager\s+silence", operations)
@@ -1708,6 +1737,13 @@ printf '%s' "$code"
     - receiver: pagerduty-dspace
       matchers:
         - {DSPACE_ALERT_MATCHER}
+        - environment="staging"
+        - cluster="sugarkube-int"
+        - severity="critical"
+    - receiver: pagerduty-dspace
+      matchers:
+        - {DSPACE_RELEASE_GATE_MATCHER}
+        - application="dspace"
         - environment="staging"
         - cluster="sugarkube-int"
         - severity="critical"
@@ -3661,12 +3697,39 @@ def test_alertmanager_validator_rejects_changed_danielsmith_allowlist(
     assert "DSPACE route matchers are not the exact alert allowlist" in result.stderr
 
 
-def test_loaded_pagerduty_guard_accepts_alertmanager_v0_33_1_status():
+def loaded_candidate_status():
+    # Synthetic successor derived from the retained, unchanged historical daemon status.
+    status = json.loads(ALERTMANAGER_STATUS_V0331.read_text(encoding="utf-8"))
+    original = status["config"]["original"]
+    marker = (
+        '  - receiver: pagerduty-dspace\n    matchers:\n'
+        '    - alertname="CloudflareTunnelNoHealthyConnections"'
+    )
+    assert original.count(marker) == 1
+    route = "  - receiver: pagerduty-dspace\n    matchers:\n" + "".join(
+        f"    - {matcher}\n" for matcher in DSPACE_RELEASE_GATE_ROUTE["matchers"]
+    ) + "    continue: false\n"
+    status["config"]["original"] = original.replace(marker, route + marker)
+    return status
+
+
+def test_loaded_pagerduty_guard_rejects_historical_alertmanager_v0_33_1_status():
     # GET /api/v2/status from the chart-pinned v0.33.1 daemon on loopback,
     # loaded with the offline staging Helm render. Kept config.original
     # verbatim and the version; no credentials, cluster access or alerts.
     result = subprocess.run(
         ["ruby", str(ALERTMANAGER_VALIDATOR), "staging", "loaded-test", str(ALERTMANAGER_STATUS_V0331)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 16
+    assert "loaded route does not match the staging allowlist" in result.stderr
+
+
+def test_loaded_pagerduty_guard_accepts_synthetic_candidate_status(tmp_path):
+    fixture = tmp_path / "candidate-status.json"
+    fixture.write_text(json.dumps(loaded_candidate_status()), encoding="utf-8")
+    result = subprocess.run(
+        ["ruby", str(ALERTMANAGER_VALIDATOR), "staging", "loaded-test", str(fixture)],
         capture_output=True, text=True, check=False,
     )
     assert result.returncode == 0, result.stderr
@@ -3684,7 +3747,7 @@ def test_loaded_pagerduty_guard_accepts_alertmanager_v0_33_1_status():
     ],
 )
 def test_loaded_pagerduty_guard_rejects_unexpected_receiver_fields(tmp_path, replacement, reason):
-    status = json.loads(ALERTMANAGER_STATUS_V0331.read_text(encoding="utf-8"))
+    status = loaded_candidate_status()
     original = status["config"]["original"]
     expected = "    name: pagerduty-synthetic-test"
     assert original.count(expected) == 1
@@ -3722,3 +3785,67 @@ def test_staging_upgrade_requires_the_test_secret_before_helm(tmp_path, mode):
     assert result.returncode == 15, result.stderr
     assert "get secret alertmanager-pagerduty-test" in audit
     assert "helm upgrade" not in audit
+
+
+@pytest.mark.parametrize("alertname", DSPACE_RELEASE_GATE_NAMES)
+def test_staging_release_gate_exact_routing_only(alertname):
+    staging = yaml_load(STAGING)["alertmanager"]["config"]
+    prod = yaml_load(PROD)["alertmanager"]["config"]
+    labels = {
+        "alertname": alertname, "application": "dspace", "environment": "staging",
+        "cluster": "sugarkube-int", "severity": "critical",
+    }
+    assert alertmanager_receivers_for_labels(staging, labels) == ["pagerduty-dspace"]
+    for field, wrong in (
+        ("alertname", alertname + "Extra"), ("application", "tokenplace"),
+        ("environment", "prod"), ("cluster", "sugarkube-prod"), ("severity", "warning"),
+    ):
+        assert alertmanager_receivers_for_labels(staging, {**labels, field: wrong}) == ["null"]
+        assert alertmanager_receivers_for_labels(
+            staging, {key: value for key, value in labels.items() if key != field}
+        ) == ["null"]
+    assert alertmanager_receivers_for_labels(prod, labels) == ["null"]
+    assert alertmanager_receivers_for_labels(
+        prod, {**labels, "environment": "prod", "cluster": "sugarkube-prod"}
+    ) == ["null"]
+
+
+@pytest.mark.parametrize("mutation", ["missing", "broadened", "wrong-order", "missing-application"])
+def test_staging_release_gate_rendered_validator_rejects_route_drift(tmp_path, mutation):
+    values = yaml_load(STAGING)["alertmanager"]
+    config = values["config"]
+    routes = config["route"]["routes"]
+    if mutation == "missing":
+        routes.pop(1)
+    elif mutation == "broadened":
+        routes[1]["matchers"][0] = 'alertname=~"Dspace.*"'
+    elif mutation == "wrong-order":
+        routes[1], routes[2] = routes[2], routes[1]
+    else:
+        routes[1]["matchers"].remove('application="dspace"')
+    manifest = tmp_path / "invalid-release-gate.yaml"
+    manifest.write_text(production_alertmanager_fixture(
+        config=config, secrets=values["alertmanagerSpec"]["secrets"],
+    ), encoding="utf-8")
+    result = subprocess.run(
+        ["ruby", str(ALERTMANAGER_VALIDATOR), "staging", "rendered", str(manifest)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 16
+
+
+def test_staging_release_gate_loaded_validator_rejects_broadened_route(tmp_path):
+    status = loaded_candidate_status()
+    original = status["config"]["original"]
+    assert original.count(DSPACE_RELEASE_GATE_MATCHER) == 1
+    status["config"]["original"] = original.replace(
+        DSPACE_RELEASE_GATE_MATCHER, 'alertname=~"Dspace.*"'
+    )
+    fixture = tmp_path / "broadened-status.json"
+    fixture.write_text(json.dumps(status), encoding="utf-8")
+    result = subprocess.run(
+        ["ruby", str(ALERTMANAGER_VALIDATOR), "staging", "loaded-test", str(fixture)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 16
+    assert "loaded route does not match the staging allowlist" in result.stderr

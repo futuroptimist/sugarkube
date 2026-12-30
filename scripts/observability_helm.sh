@@ -16,6 +16,7 @@ COMMON_VALUES="${ROOT}/platform/observability/helm/kube-prometheus-stack.values.
 STAGING_VALUES="${ROOT}/clusters/staging/observability/kube-prometheus-stack.values.yaml"
 PROD_VALUES="${ROOT}/clusters/prod/observability/kube-prometheus-stack.values.yaml"
 DSPACE_RULES="${ROOT}/platform/observability/rules/dspace-release-integrity.yaml"
+DSPACE_RELEASE_GATES_RULES="${ROOT}/platform/observability/rules/dspace-release-gates-staging.yaml"
 CLOUDFLARE_RULES="${ROOT}/platform/observability/rules/cloudflare-tunnel.yaml"
 TOKENPLACE_RULES="${ROOT}/platform/observability/rules/tokenplace-production.yaml"
 DANIELSMITH_VISITOR_RULES="${ROOT}/platform/observability/rules/danielsmith-visitor-journey.yaml"
@@ -84,6 +85,7 @@ ordered values files:
 EOT
   if [[ "$ENVIRONMENT" == staging ]]; then
     printf '  - generated mode-0600 rules overlay sourced from %s\n' "$DSPACE_RULES"
+    printf '  - generated mode-0600 rules overlay sourced from %s\n' "$DSPACE_RELEASE_GATES_RULES"
   else
     printf '  - generated mode-0600 rules overlay sourced from %s\n' "$TOKENPLACE_RULES"
   fi
@@ -122,6 +124,7 @@ create_rules_overlay() {
     else
       {
         "dspace-release-integrity" => ["DSPACE", rule_args.fetch(0)],
+        "dspace-release-gates-staging" => ["DSPACE staging release gates", rule_args.fetch(6)],
         "cloudflare-tunnel" => ["Cloudflare Tunnel", rule_args.fetch(1)],
         "danielsmith-visitor-journey" => ["danielsmith.io visitor journey", rule_args.fetch(3)],
         "danielsmith-github-cache" => ["danielsmith.io GitHub cache", rule_args.fetch(4)],
@@ -153,7 +156,7 @@ create_rules_overlay() {
       [key, rules]
     end
     File.write(output, YAML.dump("additionalPrometheusRulesMap" => rules_map))
-  ' "${ENVIRONMENT}" "${RULES_OVERLAY}" "${DSPACE_RULES}" "${CLOUDFLARE_RULES}" "${TOKENPLACE_RULES}" "${DANIELSMITH_VISITOR_RULES}" "${DANIELSMITH_CACHE_RULES}" "${APPLICATION_SLI_RULES}"
+  ' "${ENVIRONMENT}" "${RULES_OVERLAY}" "${DSPACE_RULES}" "${CLOUDFLARE_RULES}" "${TOKENPLACE_RULES}" "${DANIELSMITH_VISITOR_RULES}" "${DANIELSMITH_CACHE_RULES}" "${APPLICATION_SLI_RULES}" "${DSPACE_RELEASE_GATES_RULES}"
 }
 validate_dashboard() { python3 "${DASHBOARD_VALIDATOR}" "${DASHBOARD}"; }
 validate_rendered_dashboard() { python3 "${DASHBOARD_VALIDATOR}" "${DASHBOARD}" --rendered "$1"; }

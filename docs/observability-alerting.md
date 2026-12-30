@@ -150,6 +150,10 @@ What each check detects, and does not:
 
 ## 5. Planned alert inventory
 
+The six additional [staging release gates](observability-dspace-release-gates.md) have a separate
+source-only group and exact staging route. This does not establish loaded rules, delivery,
+provider traffic, recovery, or production coverage.
+
 This inventory combines deployed DSPACE alerts with later alert-design candidates; the notes state
 the current status.
 

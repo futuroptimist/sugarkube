@@ -21,6 +21,10 @@ change alone does not deploy them or promote a release. Follow the
 - Staging overrides: `clusters/staging/observability/kube-prometheus-stack.values.yaml`.
 - Production overrides: `clusters/prod/observability/kube-prometheus-stack.values.yaml`.
 - Canonical DSPACE rules: `platform/observability/rules/dspace-release-integrity.yaml`.
+- Additional staging-only DSPACE release gates: `platform/observability/rules/dspace-release-gates-staging.yaml`;
+  [source qualification and limitations](observability-dspace-release-gates.md).
+  The six class thresholds and separate exact route require their own approved rollout and
+  live alert/recovery evidence; the historical five-rule staging qualification remains separate.
 - Authoritative dashboard template:
   `platform/observability/dashboards/sugarkube-observability.template.json`.
 - Deterministic generator: `scripts/generate_observability_dashboards.py`.
