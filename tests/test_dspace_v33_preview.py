@@ -5,9 +5,9 @@ import io
 import json
 import os
 import runpy
+import shutil
 import socket
 import sys
-import shutil
 import tarfile
 from pathlib import Path
 
@@ -775,27 +775,64 @@ def test_exact_staging_constructor_never_uses_default_or_mixed_cluster(tmp_path,
     path = tmp_path / ".kube" / "config-sugarkube-staging"
     path.parent.mkdir()
     path.write_text("fixture")
-    nodes = [{"metadata": {"labels": {"sugarkube.cluster": op.CLUSTER, "sugarkube.env": "int"}}}]
-    context = op.CONTEXT
+    # Literal observed node labels, not the implementation's own expected constant.
+    nodes = [
+        {
+            "metadata": {
+                "name": name,
+                "labels": {"sugarkube.cluster": "sugar", "sugarkube.env": "staging"},
+            }
+        }
+        for name in ("staging-a", "staging-b", "staging-c")
+    ]
+    context = "sugar-staging"
     calls = []
 
     def read(argv, **kwargs):
         calls.append(argv)
+        assert argv[:3] == ["kubectl", "--kubeconfig", str(path)]
         if "current-context" in argv:
             return context.encode()
-        assert "--context" in argv and argv[argv.index("--context") + 1] == op.CONTEXT
+        assert "--context" in argv and argv[argv.index("--context") + 1] == "sugar-staging"
         if "nodes" in argv:
             return raw({"items": nodes})
+        assert argv[-1] == "--raw=/readyz"
         return b"ok"
 
     assert op.Staging(path, read).nodes == nodes
+    nodes[0]["metadata"]["labels"]["sugarkube.env"] = "int"
+    assert op.Staging(path, read).nodes == nodes  # Legacy alias normalizes to staging.
     context = "sugar-prod"
+    before = len(calls)
     with pytest.raises(c.PreviewError, match="context"):
         op.Staging(path, read)
-    context = op.CONTEXT
-    nodes[0]["metadata"]["labels"]["sugarkube.cluster"] = "sugarkube-prod"
+    assert len(calls) == before + 1
+    context = "sugar-staging"
+    verified = copy.deepcopy(nodes)
+    bad_labels = [
+        {"sugarkube.cluster": "sugar", "sugarkube.env": "prod"},
+        {"sugarkube.cluster": "sugar", "sugarkube.env": "dev"},
+        {"sugarkube.cluster": "sugarkube-int", "sugarkube.env": "staging"},
+        {"sugarkube.cluster": "other", "sugarkube.env": "staging"},
+        {"sugarkube.cluster": "sugar"},
+        {"sugarkube.env": "staging"},
+        {},
+    ]
+    for bad in bad_labels:
+        # One bad identity among otherwise correct nodes and an entirely foreign cluster.
+        for count in (1, len(verified)):
+            nodes = copy.deepcopy(verified)
+            for node in nodes[:count]:
+                node["metadata"]["labels"] = bad
+            before = len(calls)
+            with pytest.raises(c.PreviewError, match="cluster identity"):
+                op.Staging(path, read)
+            assert len(calls) == before + 2  # Context and nodes only, never readyz.
+    nodes = []
+    before = len(calls)
     with pytest.raises(c.PreviewError, match="cluster identity"):
         op.Staging(path, read)
+    assert len(calls) == before + 2
     before = len(calls)
     with pytest.raises(c.PreviewError, match="explicit trusted"):
         op.Staging(path.parent / "config-sugarkube-prod", read)

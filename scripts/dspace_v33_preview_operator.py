@@ -22,7 +22,9 @@ if str(ROOT) not in sys.path:
 from scripts import dspace_v33_preview as contract  # noqa: E402
 
 LANE, HOST = contract.LANE, contract.HOST
-CONTEXT, CLUSTER = "sugar-staging", "sugarkube-int"
+# Kubernetes node labels identify the physical cluster; Prometheus uses a separate
+# cluster metric label ("sugarkube-int") that is not a node identity.
+CONTEXT, CLUSTER = "sugar-staging", "sugar"
 MAX_ARCHIVE = 1024 * 1024
 BASE_LABELS = {
     "sugarkube.dev/lane": LANE,
