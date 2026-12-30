@@ -117,10 +117,13 @@ def http(ok=counter(3), error=counter(1), route="/", pods=PODS, **overrides):
     return data
 
 
-BUCKETS = ("0.05", "0.1", "0.25", "0.5", "1", "2.5", "5", "10", "30", "+Inf")
+BUCKETS = ("0.05", "0.1", "0.25", "0.5", "1.0", "2.5", "5.0", "10.0", "30.0", "+Inf")
+LEGACY_BOUNDARIES = {"1.0": "1", "5.0": "5", "10.0": "10", "30.0": "30"}
 
 
-def histogram(values=counter(2), cutoff="1", route="/docs/[slug]", missing=None, **overrides):
+def histogram(
+    values=counter(2), cutoff="1.0", route="/docs/[slug]", missing=None, legacy_pods=(), **overrides
+):
     data = []
     for pod in PODS:
         fields = {
@@ -134,8 +137,17 @@ def histogram(values=counter(2), cutoff="1", route="/docs/[slug]", missing=None,
             if missing == (pod, bucket):
                 continue
             amount = values if BUCKETS.index(bucket) >= BUCKETS.index(cutoff) else ZERO
+            observed_boundary = (
+                LEGACY_BOUNDARIES.get(bucket, bucket) if pod in legacy_pods else bucket
+            )
             data.append(
-                app("dspace_http_request_duration_seconds_bucket", amount, pod, le=bucket, **fields)
+                app(
+                    "dspace_http_request_duration_seconds_bucket",
+                    amount,
+                    pod,
+                    le=observed_boundary,
+                    **fields,
+                )
             )
     return data
 
@@ -307,6 +319,23 @@ def test_exact_release_gate_promql_positive_and_negative_matrix(tmp_path):
         "series"
     ]
 
+    def extra_bucket(boundary, **labels):
+        return app(
+            "dspace_http_request_duration_seconds_bucket",
+            counter(2),
+            "dspace-a",
+            **(
+                {
+                    "route": "/docs/[slug]",
+                    "method": "GET",
+                    "status_class": "2xx",
+                    "outcome": "success",
+                    "le": boundary,
+                }
+                | labels
+            ),
+        )
+
     mismatch_hist = histogram()
     next(
         s for s in mismatch_hist if 'le="+Inf"' in s["series"] and 'pod="dspace-b"' in s["series"]
@@ -396,6 +425,70 @@ def test_exact_release_gate_promql_positive_and_negative_matrix(tmp_path):
             base() + histogram(),
             [alert_at(L, "14m"), alert_at(L, "15m", True)],
             [has_count(LAT_COUNT, True)],
+        ),
+        case(
+            base() + histogram(legacy_pods=PODS),
+            [alert_at(L, "15m", True)],
+            [has_count(LAT_COUNT, True)],
+        ),
+        case(
+            base() + histogram(legacy_pods=("dspace-b",)),
+            [alert_at(L, "15m", True)],
+            [has_count(LAT_COUNT, True)],
+        ),
+        case(
+            base() + histogram(missing=("dspace-a", "1.0")),
+            [alert_at(L)],
+            [has_count(LAT_COUNT, False)],
+        ),
+        case(
+            base() + histogram() + [extra_bucket("1")],
+            [alert_at(L)],
+            [has_count(LAT_COUNT, False)],
+        ),
+        # Duplicate equivalent boundary plus a missing distinct one: raw count
+        # still equals ten, but normalized coverage must fail.
+        case(
+            base() + histogram(missing=("dspace-a", "5.0")) + [extra_bucket("1")],
+            [alert_at(L)],
+            [has_count(LAT_COUNT, False)],
+        ),
+        case(
+            base()
+            + histogram(missing=("dspace-a", "5.0"))
+            + [extra_bucket("1.0", job="duplicate-scrape")],
+            [alert_at(L)],
+            [has_count(LAT_COUNT, False)],
+        ),
+        case(
+            base() + histogram() + [extra_bucket("1.00")],
+            [alert_at(L)],
+            [has_count(LAT_COUNT, False)],
+        ),
+        # Duplicate +Inf or _count must suppress qualification without a
+        # vector-matching evaluation error, even though their labels differ.
+        case(
+            base() + histogram() + [extra_bucket("+Inf", job="duplicate-scrape")],
+            [alert_at(L)],
+            [has_count(LAT_COUNT, False)],
+        ),
+        case(
+            base()
+            + histogram()
+            + [
+                app(
+                    "dspace_http_request_duration_seconds_count",
+                    counter(2),
+                    "dspace-a",
+                    route="/docs/[slug]",
+                    method="GET",
+                    status_class="2xx",
+                    outcome="success",
+                    job="duplicate-scrape",
+                ),
+            ],
+            [alert_at(L)],
+            [has_count(LAT_COUNT, False)],
         ),
         case(base() + histogram(cutoff="0.25"), [alert_at(L)], [has_count(LAT_COUNT, True)]),
         case(

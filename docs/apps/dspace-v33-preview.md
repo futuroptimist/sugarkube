@@ -14,7 +14,7 @@ and [DSPACE release runbook](dspace.md) for the distinction from staging.
 
 | Boundary | Preview lane |
 | --- | --- |
-| Cluster | Explicit staging context `sugar-staging`, all node labels `sugarkube-int` |
+| Cluster | Explicit staging context `sugar-staging`; every node has `sugarkube.cluster=sugar` and `sugarkube.env=staging` (or legacy `int`) |
 | Namespace / release / private Service | `dspace-v33-preview` (not `dspace`) |
 | Application | `DSPACE_ENV=preview`, QA cheats disabled, server chat proxy disabled |
 | Image | `ghcr.io/democratizedspace/dspace-preview:v3.3-<full-sha>@<verified-arm64-child-digest>` |
@@ -24,6 +24,10 @@ and [DSPACE release runbook](dspace.md) for the distinction from staging.
 | Metrics | Disabled (no ServiceMonitor, alert, synthetic probe, or canonical labels) |
 | Network | Restricted pod security, namespace-wide deny ingress and egress, only shared Traefik ingress to HTTP 8080 |
 | Public access | Separate activation, exact proposed host only, no default Ingress |
+
+The Prometheus metric label `cluster="sugarkube-int"` is not a Kubernetes node
+identity. Keep the exact node-label and environment checks; do not relabel nodes
+or bypass the guard to force a preview rollout.
 
 The [namespace boundary](../../apps/dspace-v33-preview-boundary.yaml) and
 [chart](../../apps/dspace-v33-preview/Chart.yaml) are not imported by Flux or Kustomize.

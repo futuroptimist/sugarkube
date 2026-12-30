@@ -21,6 +21,12 @@ instrumented target with the currently approved revision. Their full 10- or 15-m
 must remain stable. Observed eligible series must have fresh, reset-free, adequately sampled
 history. Every target must contribute an eligible series; a partly measured cohort does not
 produce a denominator. Histograms require the complete bounded bucket set and matching count.
+[Prometheus 3 normalizes classic histogram boundaries](https://prometheus.io/docs/prometheus/latest/migration/#le-and-quantile-label-values)
+on ingestion (for example, the integer boundary becomes a decimal label). The rule accepts
+the canonical decimal representation and the corresponding legacy integer representation only
+when each histogram has exactly one series per normalized boundary, all ten distinct boundaries,
+and no unexpected boundary in the observation window. Equivalent duplicate or transitional
+incomplete series make the denominator unqualified; aggregation uses normalized boundaries.
 These deliberately conservative checks suppress ratios on missing, stale, reset, or mixed
 rollout evidence rather than interpreting missing traffic as zero. A qualified zero denominator
 means observed zero activity, a small denominator means insufficient volume, and an absent
