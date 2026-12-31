@@ -11,6 +11,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RELEASE="kube-prometheus-stack"
 NAMESPACE="monitoring"
 CHART="prometheus-community/kube-prometheus-stack"
+CHART_ARCHIVE_DIR=""
+CHART_ARCHIVE_COPY=""
 VERSION_FILE="${ROOT}/platform/observability/helm/kube-prometheus-stack.version"
 COMMON_VALUES="${ROOT}/platform/observability/helm/kube-prometheus-stack.values.common.yaml"
 STAGING_VALUES="${ROOT}/clusters/staging/observability/kube-prometheus-stack.values.yaml"
@@ -161,13 +163,72 @@ create_rules_overlay() {
 validate_dashboard() { python3 "${DASHBOARD_VALIDATOR}" "${DASHBOARD}"; }
 validate_rendered_dashboard() { python3 "${DASHBOARD_VALIDATOR}" "${DASHBOARD}" --rendered "$1"; }
 validate_rendered_alertmanager() { ruby "${ALERTMANAGER_VALIDATOR}" "${ENVIRONMENT}" rendered "$1"; }
+# Optional archive binding for an explicitly scoped existing staging upgrade.
+# The normal repository/version path is unchanged when neither input is set.
+assert_archive_scope() {
+  if [[ -n "${SUGARKUBE_OBSERVABILITY_CHART_ARCHIVE+x}" || -n "${SUGARKUBE_OBSERVABILITY_CHART_SHA256+x}" ]]; then
+    if [[ "$cmd" != upgrade || "$ENVIRONMENT" != staging || ( "$env_arg" != staging && "$env_arg" != env=staging ) ||
+          -z "${SUGARKUBE_OBSERVABILITY_CHART_ARCHIVE:-}" ||
+          ! "${SUGARKUBE_OBSERVABILITY_CHART_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+      echo "ERROR: exact chart archive and lowercase SHA-256 require explicit staging upgrade." >&2
+      exit 2
+    fi
+  fi
+}
+verify_archive_bytes() {
+  # Fail closed on non-regular or oversized input. Never follow final symlinks.
+  python3 - "$1" "$SUGARKUBE_OBSERVABILITY_CHART_SHA256" "${2:-}" <<'PYCODE'
+import hashlib
+import os
+import stat
+import sys
+
+source, expected, destination = sys.argv[1:]
+try:
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 50_000_000:
+            raise ValueError
+        data = file.read(50_000_001)
+    if len(data) != info.st_size or hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError
+    if destination:
+        fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+        with os.fdopen(fd, "wb") as target:
+            target.write(data)
+except (OSError, ValueError):
+    raise SystemExit("ERROR: chart archive identity or SHA-256 verification failed.") from None
+PYCODE
+}
+prepare_verified_archive() {
+  [[ -n "${SUGARKUBE_OBSERVABILITY_CHART_ARCHIVE:-}" ]] || return 0
+  CHART_ARCHIVE_DIR="$(mktemp -d -t sugarkube-observability-chart.XXXXXX)"
+  chmod 700 "$CHART_ARCHIVE_DIR"
+  CHART_ARCHIVE_COPY="$CHART_ARCHIVE_DIR/kube-prometheus-stack.tgz"
+  verify_archive_bytes "$SUGARKUBE_OBSERVABILITY_CHART_ARCHIVE" "$CHART_ARCHIVE_COPY"
+  verify_archive_bytes "$CHART_ARCHIVE_COPY"
+  if ! helm show chart "$CHART_ARCHIVE_COPY" | ruby -ryaml -e '
+    expected = ARGV.fetch(0)
+    chart = YAML.safe_load(STDIN.read, permitted_classes: [], aliases: false)
+    abort unless chart.is_a?(Hash) && chart["name"] == "kube-prometheus-stack" && chart["version"] == expected
+  ' "$(version)"; then
+    echo "ERROR: local chart archive name or version differs from the pinned chart." >&2
+    return 2
+  fi
+  printf 'Verified chart archive SHA-256: %s\n' "$SUGARKUBE_OBSERVABILITY_CHART_SHA256"
+}
 render_to() {
   local out="$1"; shift
   local dashboard_args=()
   dashboard_args=(--set-file "${DASHBOARD_VALUE}=${DASHBOARD}")
-  helm repo add prometheus-community https://prometheus-community.github.io/helm-charts --force-update >/dev/null
-  helm repo update prometheus-community >/dev/null
-  helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" --version "$(version)" -f "${COMMON_VALUES}" -f "${ENV_VALUES}" "$@" "${dashboard_args[@]}" >"${out}"
+  if [[ -n "$CHART_ARCHIVE_COPY" ]]; then
+    verify_archive_bytes "$CHART_ARCHIVE_COPY"
+  else
+    helm repo add prometheus-community https://prometheus-community.github.io/helm-charts --force-update >/dev/null
+    helm repo update prometheus-community >/dev/null
+  fi
+  helm template "${RELEASE}" "${CHART_ARCHIVE_COPY:-$CHART}" --namespace "${NAMESPACE}" --version "$(version)" -f "${COMMON_VALUES}" -f "${ENV_VALUES}" "$@" "${dashboard_args[@]}" >"${out}"
   validate_rendered_dashboard "${out}"
   validate_rendered_alertmanager "${out}"
 }
@@ -403,7 +464,7 @@ except (AttributeError, json.JSONDecodeError): print("unknown")' <<<"${storage_c
 )
 render() { validate_dashboard; require_tools helm python3 ruby; print_resolved '<not queried: offline render>'; local tmp; tmp="$(mktemp -t sugarkube-observability-render.XXXXXX.yaml)"; trap 'rm -f "${tmp:-}" "${RULES_OVERLAY:-}"' EXIT; prepare_render_args; render_to "$tmp" "${RENDER_ARGS[@]}"; cat "$tmp"; }
 install_release() { validate_dashboard; require_tools helm kubectl python3 ruby; print_resolved; assert_context; assert_grafana_secret; assert_integration_secrets; local tmp state dashboard_args=(); tmp="$(mktemp -t sugarkube-observability-install.XXXXXX.yaml)"; trap 'rm -f "${tmp:-}" "${RULES_OVERLAY:-}"' EXIT; prepare_render_args; render_to "$tmp" "${RENDER_ARGS[@]}"; state="$(release_state)"; if [[ "$state" == present ]]; then echo "ERROR: cannot install: ${RELEASE} already exists in ${NAMESPACE}. Use observability-upgrade." >&2; exit 4; fi; prometheus_pvc_preflight install; dashboard_args=(--set-file "${DASHBOARD_VALUE}=${DASHBOARD}"); helm install "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" --create-namespace --version "$(version)" -f "${COMMON_VALUES}" -f "${ENV_VALUES}" "${RENDER_ARGS[@]}" "${dashboard_args[@]}" --atomic --wait --timeout "${TIMEOUT}"; }
-upgrade_release() { validate_dashboard; require_tools helm kubectl python3 ruby; print_resolved; assert_context; assert_grafana_secret; assert_integration_secrets; local tmp state dashboard_args=(); tmp="$(mktemp -t sugarkube-observability-upgrade.XXXXXX.yaml)"; trap 'rm -f "${tmp:-}" "${RULES_OVERLAY:-}"' EXIT; prepare_render_args; render_to "$tmp" "${RENDER_ARGS[@]}"; state="$(release_state)"; if [[ "$state" == absent ]]; then echo "ERROR: upgrade requires an existing Helm release ${RELEASE} in ${NAMESPACE}. Use observability-install for a fresh cluster." >&2; exit 5; fi; prometheus_pvc_preflight upgrade; dashboard_args=(--set-file "${DASHBOARD_VALUE}=${DASHBOARD}"); helm upgrade "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" --version "$(version)" -f "${COMMON_VALUES}" -f "${ENV_VALUES}" "${RENDER_ARGS[@]}" "${dashboard_args[@]}" --atomic --wait --timeout "${TIMEOUT}"; }
+upgrade_release() { validate_dashboard; require_tools helm kubectl python3 ruby; print_resolved; assert_context; assert_grafana_secret; assert_integration_secrets; local tmp state dashboard_args=(); tmp="$(mktemp -t sugarkube-observability-upgrade.XXXXXX.yaml)"; trap 'rm -f "${tmp:-}" "${RULES_OVERLAY:-}"; if [[ -n "$CHART_ARCHIVE_DIR" ]]; then rm -f -- "$CHART_ARCHIVE_COPY"; rmdir -- "$CHART_ARCHIVE_DIR"; fi' EXIT; prepare_verified_archive; prepare_render_args; render_to "$tmp" "${RENDER_ARGS[@]}"; state="$(release_state)"; if [[ "$state" == absent ]]; then echo "ERROR: upgrade requires an existing Helm release ${RELEASE} in ${NAMESPACE}. Use observability-install for a fresh cluster." >&2; exit 5; fi; prometheus_pvc_preflight upgrade; dashboard_args=(--set-file "${DASHBOARD_VALUE}=${DASHBOARD}"); if [[ -n "$CHART_ARCHIVE_COPY" ]]; then verify_archive_bytes "$CHART_ARCHIVE_COPY"; fi; helm upgrade "${RELEASE}" "${CHART_ARCHIVE_COPY:-$CHART}" --namespace "${NAMESPACE}" --version "$(version)" -f "${COMMON_VALUES}" -f "${ENV_VALUES}" "${RENDER_ARGS[@]}" "${dashboard_args[@]}" --atomic --wait --timeout "${TIMEOUT}"; }
 WATCHDOG_TTY="${SUGARKUBE_WATCHDOG_TTY:-/dev/tty}"
 WATCHDOG_API="/api/v1/namespaces/${NAMESPACE}/services/http:${RELEASE}-alertmanager:9093/proxy/api/v2"
 
@@ -1065,6 +1126,7 @@ for title in ("5xx error ratio", "token.place HTTP 5xx ratio"):
 
 cmd="${1:-}"; shift || true; [[ -n "${cmd}" ]] || { usage; exit 2; }
 env_arg="${1:-}"; resolve_environment "${env_arg}"
+assert_archive_scope
 if [[ "${OBSERVABILITY_XTRACE_WAS_ENABLED}" == 1 && "${cmd}" != grafana-secret-install && "${cmd}" != grafana-secret-check ]]; then set -x; fi
 if [[ "${cmd}" != grafana-secret-install && "${cmd}" != grafana-secret-check ]]; then
   validate_dashboard
