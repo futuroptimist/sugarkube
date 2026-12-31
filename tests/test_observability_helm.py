@@ -1,4 +1,5 @@
 import fcntl
+import hashlib
 import json
 import os
 import pty
@@ -1399,10 +1400,19 @@ echo "helm $*" >> "$AUDIT"
 for argument in "$@"; do
   case "$argument" in
     *sugarkube-observability-rules.*.yaml) cp "$argument" "$OVERLAY_CAPTURE" ;;
+    *sugarkube-observability-chart.*/kube-prometheus-stack.tgz)
+      printf '%s\n' "$argument" > "$ARCHIVE_COPY_CAPTURE"
+      digest=$(sha256sum "$argument" | awk '{print $1}')
+      printf 'archive-sha %s\n' "$digest" >> "$AUDIT"
+      ;;
   esac
 done
 case "$*" in
   *"repo add"*|*"repo update"*) exit 0 ;;
+  *"show chart"*)
+    printf '%s\n' "name: ${CHART_TEST_NAME:-kube-prometheus-stack}"
+    printf '%s\n' "version: ${CHART_TEST_VERSION:-87.19.0}"
+    exit 0 ;;
   *template*)
     [ "$HELM_MODE" != render-fail ] || exit 31
     printf '%s\n' 'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: kube-prometheus-stack-grafana-dashboards-sugarkube' '  labels:' '    dashboard-provider: sugarkube' 'data:' "  $DASHBOARD_FILE:" '    |-'
@@ -1418,7 +1428,15 @@ case "$*" in
     sed 's/^/    /' "$ALERTMANAGER_CONFIG"
     exit 0
     ;;
-  *list*) [ "$HELM_MODE" != query-fail ] || exit 32; [ "$HELM_MODE" = present ] && echo kube-prometheus-stack; exit 0 ;;
+  *list*)
+    if [ "${CHART_MUTATE_AFTER_RENDER:-no}" = yes ]; then
+      file="$(cat "$ARCHIVE_COPY_CAPTURE")"
+      chmod u+w "$file"
+      printf tampered >> "$file"
+    fi
+    [ "$HELM_MODE" != query-fail ] || exit 32
+    [ "$HELM_MODE" = present ] && echo kube-prometheus-stack
+    exit 0 ;;
   *) exit 0 ;;
 esac
 """,
@@ -1691,6 +1709,7 @@ printf '%s' "$code"
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "AUDIT": str(audit),
         "OVERLAY_CAPTURE": str(tmp_path / "rules-overlay.yaml"),
+        "ARCHIVE_COPY_CAPTURE": str(tmp_path / "archive-copy-path"),
         "HELM_MODE": helm_mode,
         "ENV_NAME": env_name,
         "CONTEXT": context,
@@ -1964,6 +1983,118 @@ def test_install_and_upgrade_require_distinct_release_states(tmp_path):
     assert upgraded.returncode == 0 and "helm upgrade" in audit
     rejected, audit = run_helper(tmp_path / "reject-upgrade", "upgrade", helm_mode="absent")
     assert rejected.returncode != 0 and "helm upgrade" not in audit
+
+
+def archive_fixture(tmp_path):
+    source = tmp_path / "reviewed.tgz"
+    source.write_bytes(b"reviewed archive fixture")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    return source, {
+        "SUGARKUBE_OBSERVABILITY_CHART_ARCHIVE": str(source),
+        "SUGARKUBE_OBSERVABILITY_CHART_SHA256": digest,
+    }
+
+
+def test_verified_chart_archive_is_same_for_render_and_upgrade(tmp_path):
+    source, env = archive_fixture(tmp_path)
+    result, audit = run_helper(tmp_path, "upgrade", helm_mode="present", extra_env=env)
+    assert result.returncode == 0, result.stderr
+    assert "helm repo" not in audit
+    copied = Path((tmp_path / "archive-copy-path").read_text().strip())
+    assert copied != source
+    assert not copied.exists()
+    assert not copied.parent.exists()
+    uses = [line for line in audit.splitlines() if str(copied) in line and line.startswith("helm ")]
+    assert len(uses) == 3
+    assert "helm show chart" in uses[0]
+    assert "helm template" in uses[1]
+    assert "helm upgrade" in uses[2]
+    assert "--atomic --wait" in uses[2] and "--reuse-values" not in uses[2]
+    assert audit.count("archive-sha " + env["SUGARKUBE_OBSERVABILITY_CHART_SHA256"]) == 3
+    assert (
+        hashlib.sha256(source.read_bytes()).hexdigest()
+        == env["SUGARKUBE_OBSERVABILITY_CHART_SHA256"]
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "wrong-hash",
+        "symlink",
+        "missing",
+        "partial",
+        "empty",
+        "wrong-name",
+        "wrong-version",
+        "nonregular",
+    ],
+)
+def test_verified_chart_archive_rejects_bad_identity(tmp_path, case):
+    source, env = archive_fixture(tmp_path)
+    if case == "wrong-hash":
+        env["SUGARKUBE_OBSERVABILITY_CHART_SHA256"] = "0" * 64
+    elif case == "symlink":
+        path = tmp_path / "symlink.tgz"
+        path.symlink_to(source)
+        env["SUGARKUBE_OBSERVABILITY_CHART_ARCHIVE"] = str(path)
+    elif case == "missing":
+        env["SUGARKUBE_OBSERVABILITY_CHART_ARCHIVE"] = str(tmp_path / "missing.tgz")
+    elif case == "partial":
+        del env["SUGARKUBE_OBSERVABILITY_CHART_SHA256"]
+    elif case == "empty":
+        env["SUGARKUBE_OBSERVABILITY_CHART_ARCHIVE"] = ""
+    elif case == "wrong-name":
+        env["CHART_TEST_NAME"] = "different"
+    elif case == "wrong-version":
+        env["CHART_TEST_VERSION"] = "0.0.0"
+    elif case == "nonregular":
+        env["SUGARKUBE_OBSERVABILITY_CHART_ARCHIVE"] = str(tmp_path)
+    result, audit = run_helper(tmp_path, "upgrade", helm_mode="present", extra_env=env)
+    assert result.returncode != 0
+    assert "helm upgrade" not in audit and "helm repo" not in audit
+    assert not list(tmp_path.glob("sugarkube-observability-chart.*"))
+
+
+@pytest.mark.parametrize(
+    ("command", "env_name", "context"),
+    [
+        ("install", "staging", "sugar-staging"),
+        ("render", "staging", "sugar-staging"),
+        ("upgrade", "prod", "sugar-prod"),
+        ("upgrade", "int", "sugar-staging"),
+    ],
+)
+def test_verified_chart_archive_is_explicit_staging_upgrade_only(
+    tmp_path, command, env_name, context
+):
+    _, env = archive_fixture(tmp_path)
+    result, audit = run_helper(
+        tmp_path,
+        command,
+        env_name=env_name,
+        context=context,
+        helm_mode="present",
+        extra_env=env,
+    )
+    assert result.returncode != 0
+    assert not audit
+
+
+def test_verified_chart_archive_does_not_allow_install_or_changed_bytes(tmp_path):
+    source, env = archive_fixture(tmp_path)
+    absent, audit = run_helper(tmp_path / "absent", "upgrade", helm_mode="absent", extra_env=env)
+    assert absent.returncode != 0 and "helm template" in audit and "helm upgrade" not in audit
+    changed, audit = run_helper(
+        tmp_path / "changed",
+        "upgrade",
+        helm_mode="present",
+        extra_env=env | {"CHART_MUTATE_AFTER_RENDER": "yes"},
+    )
+    assert changed.returncode != 0 and "helm template" in audit and "helm upgrade" not in audit
+    assert "SHA-256 verification failed" in changed.stderr
+    assert source.read_bytes() == b"reviewed archive fixture"
+    assert not list((tmp_path / "changed").glob("sugarkube-observability-chart.*"))
 
 
 @pytest.mark.parametrize(("pvc_mode", "capability"), [("nonexpandable-20gi", "false"), ("expandable-mismatch", "true")])

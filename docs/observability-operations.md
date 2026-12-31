@@ -392,6 +392,19 @@ pathname.
 - `just observability-install env=staging` is for a fresh cluster. It renders first, checks the staging context, and fails if the Helm release already exists.
 - `just observability-upgrade env=staging` is for steady-state changes. It renders first, checks the staging context, and fails if the Helm release does not exist.
 
+For an existing, explicitly scoped staging upgrade whose chart archive has
+already been independently reviewed, the optional paired environment inputs
+`SUGARKUBE_OBSERVABILITY_CHART_ARCHIVE` and
+`SUGARKUBE_OBSERVABILITY_CHART_SHA256` bind the operation to a local regular
+archive and its lowercase SHA-256. Both inputs are required together, and only
+explicit staging upgrade accepts them. The helper verifies the archive bytes
+and pinned chart name/version, stages a private read-only copy, and checks the
+same copy immediately before rendering and upgrading. In this mode there is
+no chart-repository lookup or fallback. All existing context, integration
+presence, render, existing-release and storage guards remain in effect; the
+normal version-based path is unchanged. The archive binding does not authorize
+an upgrade, establish current live health, or alter production policy.
+
 The mutating recipes never use `--reuse-values`; the committed version, the two
 committed values files, the generated canonical-rule overlay in that order, and
 the dashboard source are always supplied. Before
