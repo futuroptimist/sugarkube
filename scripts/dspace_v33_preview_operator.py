@@ -6,8 +6,12 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import os
 import re
+import selectors
+import shlex
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -32,6 +36,235 @@ BASE_LABELS = {
     "pod-security.kubernetes.io/audit": "restricted",
     "pod-security.kubernetes.io/warn": "restricted",
 }
+
+
+# This optional host is the existing, owner-managed staging node. No arbitrary
+# SSH destination or caller-supplied remote shell command is accepted.
+CONTROL_NODE = "sugarkube3"
+SSH_POSITIVE_CONTROL = r"""
+import ipaddress, json, socket, subprocess, sys
+
+try:
+    raw = sys.stdin.buffer.read(16385)
+    if not 0 < len(raw) <= 16384:
+        raise ValueError
+    args = json.loads(raw)
+    if set(args) != {"host", "ip", "targets"} or args["host"] != "sugarkube3":
+        raise ValueError
+    if socket.gethostname().split(".")[0] != args["host"]:
+        raise ValueError
+    ip = str(ipaddress.IPv4Address(args["ip"]))
+    a = subprocess.run(["ip", "-j", "address", "show"], capture_output=True, timeout=5)
+    if a.returncode or not 0 < len(a.stdout) <= 1048576:
+        raise ValueError
+    actual = {
+        v["local"]
+        for i in json.loads(a.stdout)
+        for v in i.get("addr_info", [])
+        if v.get("family") == "inet"
+    }
+    if ip not in actual:
+        raise ValueError
+    t = args["targets"]
+    expected = {
+        "kube-api",
+        "canonical-staging",
+        "staging-relay",
+        "cluster-dns",
+        "node-api",
+        "private-lan",
+        "production",
+        "production-relay",
+        "public-egress",
+    }
+    if set(t) != expected or len({tuple(v) for v in t.values()}) != 9:
+        raise ValueError
+    for label, (addr, port) in t.items():
+        a = ipaddress.IPv4Address(addr)
+        if (
+            type(port) is not int
+            or not 1 <= port <= 65535
+            or a.is_loopback
+            or a.is_multicast
+            or a.is_unspecified
+            or a.is_link_local
+        ):
+            raise ValueError
+        if label in {"production", "production-relay", "public-egress"} and (
+            not a.is_global or port != 443
+        ):
+            raise ValueError
+    if (
+        t["cluster-dns"][1] != 53
+        or t["kube-api"][1] != 443
+        or t["node-api"][1] != 6443
+        or t["private-lan"][1] != 22
+        or t["private-lan"][0] == ip
+    ):
+        raise ValueError
+    result = {}
+    for label, (addr, port) in sorted(t.items()):
+        try:
+            with socket.create_connection((addr, port), timeout=3):
+                pass
+            result[label] = True
+        except OSError:
+            result[label] = False
+    try:
+        q = subprocess.run(
+            [
+                "dig",
+                "@" + t["cluster-dns"][0],
+                "+time=2",
+                "+tries=1",
+                "+short",
+                "A",
+                "kubernetes.default.svc.cluster.local",
+            ],
+            capture_output=True,
+            timeout=8,
+        )
+        result["cluster-dns-udp"] = (
+            q.returncode == 0 and q.stdout.decode().strip().splitlines() == [t["kube-api"][0]]
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        result["cluster-dns-udp"] = False
+    print(
+        json.dumps(
+            {"host": "sugarkube3", "identityVerified": True, "positive": result}, sort_keys=True
+        )
+    )
+except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired):
+    sys.exit(2)
+"""
+
+
+def bounded_ssh_control(argv, *, input, stdout, stderr, timeout, check):
+    """Bound remote output without losing the owner's existing SSH terminal."""
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr) as proc:
+        try:
+            proc.stdin.write(input)
+            proc.stdin.close()
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    contract.require(
+                        remaining > 0 and selector.select(remaining),
+                        "SSH staging positive control timed out",
+                    )
+                    chunk = os.read(proc.stdout.fileno(), 8193)
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    contract.require(len(data) <= 8192, "SSH staging control output exceeded bound")
+            rc = proc.wait(timeout=max(0, deadline - time.monotonic()))
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+    return subprocess.CompletedProcess(argv, rc, bytes(data))
+
+
+def ssh_positive_controls(nodes, targets, preview_node, run=None):
+    """Repeat all positive controls from the exact existing staging host."""
+    run = run or bounded_ssh_control
+    names = {n["metadata"]["name"]: n for n in nodes}
+    contract.require(
+        set(names) == {"sugarkube3", "sugarkube4", "sugarkube5"}
+        and len(nodes) == len(names)
+        and preview_node in names
+        and all(
+            n["metadata"]["labels"].get("sugarkube.cluster") == CLUSTER
+            and n["metadata"]["labels"].get("sugarkube.env") in ("staging", "int")
+            for n in nodes
+        ),
+        "SSH control host is not the exact staging cluster",
+    )
+
+    def ready(n):
+        return any(
+            x.get("type") == "Ready" and x.get("status") == "True"
+            for x in n["status"].get("conditions", [])
+        )
+
+    def node_ip(n):
+        ips = [
+            a["address"]
+            for a in n["status"]["addresses"]
+            if a["type"] == "InternalIP"
+            and ipaddress.ip_address(a["address"]).version == 4
+            and ipaddress.ip_address(a["address"]).is_private
+        ]
+        contract.require(len(ips) == 1, "ambiguous staging-node IPv4 identity")
+        return ips[0]
+
+    host = names[CONTROL_NODE]
+    contract.require(ready(host), "SSH positive-control host is not Ready")
+    host_ip = node_ip(host)
+    lan_nodes = [
+        node_ip(n)
+        for name, n in names.items()
+        if name not in {CONTROL_NODE, preview_node} and ready(n)
+    ]
+    contract.require(
+        targets["private-lan"][0] in lan_nodes
+        and targets["private-lan"][0] != host_ip
+        and targets["private-lan"][1] == 22,
+        "SSH LAN positive control must be a distinct Ready staging node",
+    )
+    addresses = {v[4][0] for v in socket.getaddrinfo("github.com", 443, type=socket.SOCK_STREAM)}
+    contract.require(
+        targets["public-egress"][0] in addresses and targets["public-egress"][1] == 443,
+        "SSH public egress control must be current github.com:443",
+    )
+    payload = json.dumps({"host": CONTROL_NODE, "ip": host_ip, "targets": targets}).encode()
+    contract.require(len(payload) <= 16384, "SSH network control input too large")
+    try:
+        result = run(
+            [
+                "ssh",
+                "-T",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "ClearAllForwardings=yes",
+                "-o",
+                "ForwardAgent=no",
+                "-o",
+                "ForwardX11=no",
+                "-o",
+                "PermitLocalCommand=no",
+                "-o",
+                "ConnectTimeout=10",
+                "pi@" + CONTROL_NODE,
+                "python3 -I -B -c " + shlex.quote(SSH_POSITIVE_CONTROL),
+            ],
+            input=payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=90,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise contract.PreviewError("SSH staging positive control unavailable") from None
+    contract.require(
+        result.returncode == 0 and 0 < len(result.stdout) <= 8192,
+        "SSH staging positive-control identity or command failed",
+    )
+    actual = contract.unique_json(result.stdout)
+    contract.require(
+        isinstance(actual, dict)
+        and set(actual) == {"host", "identityVerified", "positive"}
+        and actual["host"] == CONTROL_NODE
+        and actual["identityVerified"] is True
+        and isinstance(actual["positive"], dict)
+        and set(actual["positive"]) == set(targets) | {"cluster-dns-udp"}
+        and all(v is True for v in actual["positive"].values()),
+        "SSH staging positive control failed; no isolation proof",
+    )
 
 
 def boundary_objects(boundary):
@@ -562,7 +795,7 @@ const get=async(path)=>{
         )
         return result
 
-    def prove_egress(self, pod, targets):
+    def prove_egress(self, pod, targets, *, staging_node_controls=False):
         """Explicit activation-only TCP differential checks against owner-selected live targets."""
         required = {
             "kube-api",
@@ -634,15 +867,19 @@ const get=async(path)=>{
             and ipaddress.ip_address(targets["public-egress"][0]).is_global,
             "LAN or public probe address classification mismatch",
         )
-        # Require positive reachability from owner operator host on staging.
-        for _, host, port in normalized:
-            try:
-                with socket.create_connection((host, port), timeout=3):
-                    pass
-            except OSError:
-                raise contract.PreviewError(
-                    "network positive control not reachable; no isolation proof"
-                ) from None
+        # Require live positive reachability before any preview-pod egress check.
+        # Default stays local. The explicit SSH mode also verifies cluster UDP DNS.
+        if staging_node_controls:
+            ssh_positive_controls(self.nodes, targets, pod[2])
+        else:
+            for _, host, port in normalized:
+                try:
+                    with socket.create_connection((host, port), timeout=3):
+                        pass
+                except OSError:
+                    raise contract.PreviewError(
+                        "network positive control not reachable; no isolation proof"
+                    ) from None
         js = """
 const net=require('node:net'); const targets=JSON.parse(process.argv[1]);
 const test=([label,host,port])=>new Promise(resolve=>{
@@ -678,26 +915,27 @@ Promise.all(targets.map(test)).then(results=>
         )
         dns_host, dns_port = targets["cluster-dns"]
         contract.require(dns_port == 53, "cluster DNS service must use port 53")
-        positive = (
-            self.read(
-                [
-                    "dig",
-                    "@" + dns_host,
-                    "+time=2",
-                    "+tries=1",
-                    "+short",
-                    "A",
-                    "kubernetes.default.svc.cluster.local",
-                ],
-                limit=4096,
+        if not staging_node_controls:
+            positive = (
+                self.read(
+                    [
+                        "dig",
+                        "@" + dns_host,
+                        "+time=2",
+                        "+tries=1",
+                        "+short",
+                        "A",
+                        "kubernetes.default.svc.cluster.local",
+                    ],
+                    limit=4096,
+                )
+                .decode()
+                .strip()
             )
-            .decode()
-            .strip()
-        )
-        contract.require(
-            positive.splitlines() == [targets["kube-api"][0]],
-            "cluster UDP DNS positive control failed",
-        )
+            contract.require(
+                positive.splitlines() == [targets["kube-api"][0]],
+                "cluster UDP DNS positive control failed",
+            )
         dns_probe = """
 const dns=require('node:dns');const r=new dns.Resolver({timeout:1200,tries:1});
 r.setServers([process.argv[1]]);
@@ -777,6 +1015,7 @@ def arguments(argv=None):
     p.add_argument("--confirm")
     p.add_argument("--maintenance-approved", choices=("after-soak", "separate-owner-window"))
     p.add_argument("--network-targets", type=Path)
+    p.add_argument("--staging-node-positive-controls", action="store_true")
     p.add_argument("--rollback-proof", type=Path)
     return p.parse_args(argv)
 
@@ -789,6 +1028,10 @@ def main(argv=None):
             (a.action == "install" and a.expected_revision == 0)
             or (a.action != "install" and a.expected_revision > 0),
             "expected revision incompatible with action",
+        )
+        contract.require(
+            not a.staging_node_positive_controls or (a.mode == "apply" and a.action == "activate"),
+            "SSH staging positive controls require explicitly approved public activation",
         )
         boundary = contract.bounded_file(contract.BOUNDARY, 32 * 1024)
         if a.mode == "capacity":
@@ -914,7 +1157,13 @@ def main(argv=None):
                 current = target.runtime_pod(receipt, configs["arm64"])
                 target.probe_runtime(current, receipt)
                 targets = contract.unique_json(contract.bounded_file(a.network_targets, 16 * 1024))
-                plan["egressSampleDenied"] = target.prove_egress(current, targets)
+                if a.staging_node_positive_controls:
+                    plan["egressSampleDenied"] = target.prove_egress(
+                        current, targets, staging_node_controls=True
+                    )
+                    plan["networkPositiveControlHost"] = CONTROL_NODE
+                else:
+                    plan["egressSampleDenied"] = target.prove_egress(current, targets)
                 contract.require(
                     target.runtime_pod(receipt, configs["arm64"]) == current,
                     "preview pod changed during probe",

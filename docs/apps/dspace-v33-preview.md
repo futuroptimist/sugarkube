@@ -176,7 +176,21 @@ arrays, with actual approved reachable coordinates:
 
 Run on the authorized staging host with `dig`, where the positive controls
 can reach each coordinate; if any control is unreachable or unverified the
-proof fails. The operator first rechecks the deployed private artifact and
+proof fails. If the owner's Mac cannot reach ClusterIP services, an explicitly
+authorized activation may instead use `--staging-node-positive-controls`.
+This option is activation-only (not plan, preflight, install, upgrade or
+rollback) and runs the same live positive controls via the existing
+`pi@sugarkube3` SSH identity. The operator requires strict host-key checking,
+the exact three staging nodes, matching staging-node hostname and internal
+IPv4, and a Ready control node. The LAN sample must be a different Ready
+staging node (not the preview node), port 22, and the public-egress sample
+must resolve to `github.com:443`. The remote command receives only the nine
+approved target coordinates on stdin and returns only bounded booleans,
+including the cluster UDP DNS positive check. Do not install tools, move
+credentials, or change SSH trust to make this work; a missing tool,
+unrecognized host or failed control stops activation. No retained diagnostic
+receipt can substitute for this fresh check. The default local path is
+unchanged. The operator first rechecks the deployed private artifact and
 runtime, then performs the bounded positive control from the host and sampled
 negative checks from the exact preview pod. All samples must be blocked,
 including node-local API and DNS. This test does not prove the behavior of
