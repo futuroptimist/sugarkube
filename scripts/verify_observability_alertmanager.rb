@@ -119,7 +119,7 @@ route = config["route"]
 fail_closed('root receiver must remain "null"') unless route.is_a?(Hash) && route["receiver"] == "null"
 fail_closed("root route must contain only its receiver and exact child routes") unless route.keys.sort == %w[receiver routes]
 children = route["routes"]
-expected_route_count = environment == "prod" ? 5 : 4
+expected_route_count = 5
 fail_closed("root must have exactly the environment's allowlisted direct-child routes") unless children.is_a?(Array) && children.length == expected_route_count
 receivers = config["receivers"]
 expected_receiver_count = environment == "prod" ? 5 : 4
@@ -149,7 +149,7 @@ fail_closed("Healthchecks webhook must use the exact file, resolution, timeout, 
 if environment == "prod"
   ds_route, cloudflare_route, tokenplace_route, pd_route, hc_route = children
 else
-  ds_route, cloudflare_route, pd_route, hc_route = children
+  ds_route, ds_gate_route, cloudflare_route, pd_route, hc_route = children
 end
 label_environment = environment
 cluster = environment == "staging" ? "sugarkube-int" : "sugarkube-prod"
@@ -165,6 +165,14 @@ cloudflare_matchers = ['alertname="CloudflareTunnelNoHealthyConnections"',
 fail_closed("DSPACE route ordering or receiver changed") unless ds_route["receiver"] == DSPACE_RECEIVER
 fail_closed("DSPACE route matchers are not the exact alert allowlist") unless ds_route["matchers"].is_a?(Array) && ds_route["matchers"].sort == dspace_matchers.sort
 fail_closed("DSPACE route must contain only receiver and exact matchers") unless ds_route.keys.sort == %w[matchers receiver]
+if environment == "staging"
+  dspace_gate_matchers = ['alertname=~"^(DspaceApplicationUnavailable|DspaceHttp5xxRatioHigh|DspaceHttpLatencyRegression|DspaceTokenplaceDependencyFailureRatioHigh|DspaceChatTimeoutOrRateLimitSpike|DspaceRepeatedPodRestarts)$"',
+                          'application="dspace"', 'environment="staging"',
+                          'cluster="sugarkube-int"', 'severity="critical"']
+  fail_closed("DSPACE release-gate route ordering or receiver changed") unless ds_gate_route["receiver"] == DSPACE_RECEIVER
+  fail_closed("DSPACE release-gate route matchers are not the exact staging allowlist") unless ds_gate_route["matchers"].is_a?(Array) && ds_gate_route["matchers"].sort == dspace_gate_matchers.sort
+  fail_closed("DSPACE release-gate route must contain only receiver and exact matchers") unless ds_gate_route.keys.sort == %w[matchers receiver]
+end
 fail_closed("Cloudflare route ordering or receiver changed") unless cloudflare_route["receiver"] == DSPACE_RECEIVER
 fail_closed("Cloudflare route matchers are not the exact critical allowlist") unless cloudflare_route["matchers"].is_a?(Array) && cloudflare_route["matchers"].sort == cloudflare_matchers.sort
 fail_closed("Cloudflare route must contain only receiver and exact matchers") unless cloudflare_route.keys.sort == %w[matchers receiver]
