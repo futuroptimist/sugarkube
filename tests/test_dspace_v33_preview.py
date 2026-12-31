@@ -7,6 +7,7 @@ import os
 import runpy
 import shutil
 import socket
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -683,7 +684,10 @@ def test_live_pod_isolation_and_digest(helm, archive, tmp_path, receipt):
         target.runtime_pod(receipt, "sha256:" + "4" * 64)
 
 
-def test_network_samples_require_positive_controls_and_negative_tcp_udp(monkeypatch):
+@pytest.mark.parametrize("staging_node_controls", [False, True])
+def test_network_samples_require_positive_controls_and_negative_tcp_udp(
+    monkeypatch, staging_node_controls
+):
     target = object.__new__(op.Staging)
     target.kube = ["kubectl"]
     targets = {
@@ -741,33 +745,326 @@ def test_network_samples_require_positive_controls_and_negative_tcp_udp(monkeypa
         def __exit__(self, *a):
             pass
 
-    monkeypatch.setattr(op.socket, "create_connection", lambda *a, **k: Positive())
+    def local_positive(*a, **k):
+        assert not staging_node_controls, "SSH mode must never use Mac-local positives"
+        return Positive()
+
+    monkeypatch.setattr(op.socket, "create_connection", local_positive)
+    ssh_calls = []
+
+    def ssh_positive(nodes, supplied, node):
+        assert staging_node_controls and supplied == targets and node == "node"
+        ssh_calls.append((nodes, node))
+
+    monkeypatch.setattr(op, "ssh_positive_controls", ssh_positive)
     sample = {k: False for k in targets}
     udp = {"resolved": False}
 
     def read(argv, **kwargs):
         if argv[0] == "dig":
+            assert not staging_node_controls, "SSH mode must not use Mac-local dig"
             return b"10.43.0.1\n"
         return raw(sample if "node:net" in argv[-2] else udp)
 
     target.read = read
-    assert target.prove_egress(("pod", "uid", "node"), targets) == sorted(
-        set(targets) | {"cluster-dns-udp"}
-    )
+    assert target.prove_egress(
+        ("pod", "uid", "node"), targets, staging_node_controls=staging_node_controls
+    ) == sorted(set(targets) | {"cluster-dns-udp"})
     sample["node-api"] = True
     with pytest.raises(c.PreviewError, match="egress"):
-        target.prove_egress(("pod", "uid", "node"), targets)
+        target.prove_egress(
+            ("pod", "uid", "node"), targets, staging_node_controls=staging_node_controls
+        )
     sample["node-api"] = False
     udp["resolved"] = True
     with pytest.raises(c.PreviewError, match="UDP DNS"):
-        target.prove_egress(("pod", "uid", "node"), targets)
+        target.prove_egress(
+            ("pod", "uid", "node"), targets, staging_node_controls=staging_node_controls
+        )
 
     def unreachable(*a, **k):
         raise OSError
 
-    monkeypatch.setattr(op.socket, "create_connection", unreachable)
+    if staging_node_controls:
+        assert len(ssh_calls) == 3
+
+        def ssh_unreachable(*a, **k):
+            raise c.PreviewError("SSH positive control failed")
+
+        monkeypatch.setattr(op, "ssh_positive_controls", ssh_unreachable)
+
+        def no_pod(*a, **k):
+            pytest.fail("no pod probe after failed SSH positives")
+
+        target.read = no_pod
+    else:
+        monkeypatch.setattr(op.socket, "create_connection", unreachable)
     with pytest.raises(c.PreviewError, match="positive control"):
-        target.prove_egress(("pod", "uid", "node"), targets)
+        target.prove_egress(
+            ("pod", "uid", "node"), targets, staging_node_controls=staging_node_controls
+        )
+
+
+def test_bounded_ssh_control_transport_local_process_fixture():
+    # Exercise the same I/O and cancellation code without contacting SSH.
+    args = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"]
+    kw = dict(
+        input=b"fixture", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, check=False
+    )
+    result = op.bounded_ssh_control(args, **kw)
+    assert result.returncode == 0 and result.stdout == b"fixture"
+    args = [sys.executable, "-c", "print('x' * 8193)"]
+    with pytest.raises(c.PreviewError, match="output exceeded bound"):
+        op.bounded_ssh_control(args, **kw)
+    args = [sys.executable, "-c", "import time; time.sleep(10)"]
+    with pytest.raises(c.PreviewError, match="timed out"):
+        op.bounded_ssh_control(args, **(kw | {"timeout": 0.1}))
+
+
+@pytest.fixture
+def ssh_controls_fixture(monkeypatch):
+    targets = {
+        "kube-api": ["10.43.0.1", 443],
+        "canonical-staging": ["10.43.0.2", 8080],
+        "staging-relay": ["10.43.0.3", 5010],
+        "cluster-dns": ["10.43.0.10", 53],
+        "node-api": ["192.168.1.5", 6443],
+        "private-lan": ["192.168.1.4", 22],
+        "production": ["8.8.8.8", 443],
+        "production-relay": ["9.9.9.9", 443],
+        "public-egress": ["1.1.1.1", 443],
+    }
+    nodes = [
+        {
+            "metadata": {
+                "name": f"sugarkube{i}",
+                "labels": {"sugarkube.cluster": "sugar", "sugarkube.env": "staging"},
+            },
+            "status": {
+                "addresses": [{"type": "InternalIP", "address": f"192.168.1.{i}"}],
+                "conditions": [{"type": "Ready", "status": "True"}],
+            },
+        }
+        for i in (3, 4, 5)
+    ]
+    monkeypatch.setattr(
+        op.socket,
+        "getaddrinfo",
+        lambda *a, **kw: [(None, None, None, None, ("1.1.1.1", 443))],
+    )
+    positive = {
+        "host": "sugarkube3",
+        "identityVerified": True,
+        "positive": {k: True for k in set(targets) | {"cluster-dns-udp"}},
+    }
+    return nodes, targets, positive
+
+
+def test_ssh_staging_controls_bound_host_and_payload(ssh_controls_fixture):
+    import shlex
+
+    nodes, targets, result = ssh_controls_fixture
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        assert argv[0] == "ssh" and argv[-2] == "pi@sugarkube3"
+        assert "StrictHostKeyChecking=yes" in argv and "ForwardAgent=no" in argv
+        assert "ClearAllForwardings=yes" in argv and "PermitLocalCommand=no" in argv
+        assert shlex.split(argv[-1]) == ["python3", "-I", "-B", "-c", op.SSH_POSITIVE_CONTROL]
+        assert all(v[0] not in argv[-1] for v in targets.values())
+        assert json.loads(kwargs["input"]) == {
+            "host": "sugarkube3",
+            "ip": "192.168.1.3",
+            "targets": targets,
+        }
+        assert kwargs["timeout"] == 90 and kwargs["stderr"] == subprocess.DEVNULL
+        return subprocess.CompletedProcess(argv, 0, raw(result))
+
+    op.ssh_positive_controls(nodes, targets, "sugarkube5", run=run)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("case", ["pass", "wrong-host", "wrong-address", "wrong-lan", "tcp", "udp"])
+def test_exact_remote_positive_program(ssh_controls_fixture, monkeypatch, capsys, case):
+    nodes, targets, _ = ssh_controls_fixture
+    payload = {"host": "sugarkube3", "ip": "192.168.1.3", "targets": targets}
+    if case == "wrong-lan":
+        targets["private-lan"] = ["192.168.1.3", 22]
+
+    class Input:
+        buffer = io.BytesIO(raw(payload))
+
+    monkeypatch.setattr(sys, "stdin", Input())
+    monkeypatch.setattr(
+        socket, "gethostname", lambda: "sugarkube0" if case == "wrong-host" else "sugarkube3"
+    )
+
+    def run(argv, **kwargs):
+        if argv == ["ip", "-j", "address", "show"]:
+            data = [
+                {
+                    "addr_info": [
+                        {
+                            "family": "inet",
+                            "local": "192.168.1.99" if case == "wrong-address" else "192.168.1.3",
+                        }
+                    ]
+                }
+            ]
+            return subprocess.CompletedProcess(argv, 0, raw(data))
+        assert argv[:2] == ["dig", "@10.43.0.10"]
+        return subprocess.CompletedProcess(argv, 0, b"" if case == "udp" else b"10.43.0.1\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    connections = []
+
+    class Positive:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    def connect(target, timeout):
+        connections.append(target)
+        assert timeout == 3
+        if case == "tcp" and target == tuple(targets["node-api"]):
+            raise OSError
+        return Positive()
+
+    monkeypatch.setattr(socket, "create_connection", connect)
+    if case.startswith("wrong-"):
+        with pytest.raises(SystemExit) as err:
+            exec(compile(op.SSH_POSITIVE_CONTROL, "remote-control", "exec"), {})
+        assert err.value.code == 2 and not connections
+    else:
+        exec(compile(op.SSH_POSITIVE_CONTROL, "remote-control", "exec"), {})
+        result = json.loads(capsys.readouterr().out)
+        assert len(connections) == 9 and result["identityVerified"] is True
+        assert result["positive"]["node-api"] is (case != "tcp")
+        assert result["positive"]["cluster-dns-udp"] is (case != "udp")
+        assert set(result["positive"]) == set(targets) | {"cluster-dns-udp"}
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "wrong-host",
+        "identity",
+        "missing",
+        "extra",
+        "wrong-type",
+        "tcp",
+        "udp",
+        "command",
+        "oversize",
+        "timeout",
+        "bad-json",
+    ],
+)
+def test_ssh_staging_controls_fail_closed(ssh_controls_fixture, failure):
+    nodes, targets, result = ssh_controls_fixture
+    if failure == "wrong-host":
+        result["host"] = "sugarkube0"
+    elif failure == "identity":
+        result["identityVerified"] = False
+    elif failure == "missing":
+        del result["positive"]["node-api"]
+    elif failure == "extra":
+        result["positive"]["unexpected"] = True
+    elif failure == "wrong-type":
+        result["positive"]["node-api"] = 1
+    elif failure == "tcp":
+        result["positive"]["node-api"] = False
+    elif failure == "udp":
+        result["positive"]["cluster-dns-udp"] = False
+
+    def run(argv, **kwargs):
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, 90)
+        return subprocess.CompletedProcess(
+            argv,
+            1 if failure == "command" else 0,
+            (
+                b"x" * 8193
+                if failure == "oversize"
+                else b"not json" if failure == "bad-json" else raw(result)
+            ),
+        )
+
+    with pytest.raises((c.PreviewError, ValueError)):
+        op.ssh_positive_controls(nodes, targets, "sugarkube5", run=run)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "labels",
+        "host-not-ready",
+        "lan-self",
+        "lan-preview",
+        "lan-port",
+        "public-dns",
+        "duplicate-host-ip",
+    ],
+)
+def test_ssh_target_identity_rejects_before_connection(ssh_controls_fixture, failure):
+    nodes, targets, _ = ssh_controls_fixture
+    if failure == "labels":
+        nodes[0]["metadata"]["labels"]["sugarkube.env"] = "prod"
+    elif failure == "host-not-ready":
+        nodes[0]["status"]["conditions"][0]["status"] = "False"
+    elif failure == "lan-self":
+        targets["private-lan"] = ["192.168.1.3", 22]
+    elif failure == "lan-preview":
+        targets["private-lan"] = ["192.168.1.5", 22]
+    elif failure == "lan-port":
+        targets["private-lan"][1] = 443
+    elif failure == "public-dns":
+        targets["public-egress"][0] = "8.8.4.4"
+    elif failure == "duplicate-host-ip":
+        nodes[0]["status"]["addresses"].append({"type": "InternalIP", "address": "192.168.1.6"})
+
+    def run(*a, **k):
+        pytest.fail("invalid staging identity must stop before SSH")
+
+    with pytest.raises(c.PreviewError):
+        op.ssh_positive_controls(nodes, targets, "sugarkube5", run=run)
+
+
+@pytest.mark.parametrize(
+    ("mode", "action", "revision"),
+    [
+        ("capacity", "install", "0"),
+        ("plan", "activate", "1"),
+        ("preflight", "activate", "1"),
+        ("apply", "install", "0"),
+        ("apply", "upgrade", "1"),
+        ("apply", "rollback", "1"),
+    ],
+)
+def test_ssh_positive_controls_only_for_approved_activation(
+    monkeypatch, capsys, mode, action, revision
+):
+    def nope(*a, **k):
+        pytest.fail("must reject before any external or file access")
+
+    monkeypatch.setattr(c, "bounded_file", nope)
+    assert (
+        op.main(
+            [
+                mode,
+                "--action",
+                action,
+                "--expected-revision",
+                revision,
+                "--staging-node-positive-controls",
+            ]
+        )
+        == 2
+    )
+    assert "SSH staging positive controls require" in capsys.readouterr().err
 
 
 def test_exact_staging_constructor_never_uses_default_or_mixed_cluster(tmp_path, monkeypatch):
@@ -959,11 +1256,19 @@ def test_exact_pod_label_patch_and_route_withdrawal(helm, archive, tmp_path, rec
     assert len(calls) == before
 
 
+@pytest.mark.parametrize("staging_node_controls", [False, True])
 @pytest.mark.parametrize(
     "replace_after_helm, withdrawal_fails", [(False, False), (True, False), (True, True)]
 )
 def test_activation_apply_orders_network_proof_and_never_accepts_replacement(
-    local_plan, receipt, monkeypatch, capsys, tmp_path, replace_after_helm, withdrawal_fails
+    local_plan,
+    receipt,
+    monkeypatch,
+    capsys,
+    tmp_path,
+    replace_after_helm,
+    withdrawal_fails,
+    staging_node_controls,
 ):
     coords, chart_digest = local_plan
     calls = []
@@ -1013,8 +1318,9 @@ def test_activation_apply_orders_network_proof_and_never_accepts_replacement(
             calls.append(("runtime", pod))
             return {"revision": SHA}
 
-        def prove_egress(self, pod, t):
+        def prove_egress(self, pod, t, *, staging_node_controls=False):
             calls.append(("egress", pod))
+            calls.append(("ssh-mode", staging_node_controls))
             assert t == {"fixture": True}
             return ["fixture"]
 
@@ -1067,7 +1373,9 @@ def test_activation_apply_orders_network_proof_and_never_accepts_replacement(
             "--network-targets",
             str(targets),
         ]
+        + (["--staging-node-positive-controls"] if staging_node_controls else [])
     )
+    assert ("ssh-mode", staging_node_controls) in calls
     assert values_seen == [c.chart_values(receipt, True, QUALIFIED_UID)]
     assert (
         calls.index(("runtime", current))
