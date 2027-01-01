@@ -8,10 +8,14 @@ from pathlib import Path
 
 import yaml
 
-state_path = Path(os.environ["BOOTSTRAP_TEST_STATE"])
-state = json.loads(state_path.read_text())
 tool = sys.argv[1]
 args = sys.argv[2:]
+# A dry-run Secret producer and its piped consumer start together. Wait for
+# stdin EOF before *any* state-file read so the completed producer write is
+# visible and cannot be observed in the middle of Path.write_text().
+stdin_payload = sys.stdin.read() if tool == "kubectl" and args[:3] == ["apply", "-f", "-"] else ""
+state_path = Path(os.environ["BOOTSTRAP_TEST_STATE"])
+state = json.loads(state_path.read_text())
 call = [tool, *args]
 state["calls"].append(call)
 
@@ -87,12 +91,7 @@ elif tool == "kubectl":
             if state.get("drift") == "legacy-controllers":
                 state["legacy"] = True
         elif args[2] == "-":
-            raw = sys.stdin.read()
-            # A dry-run Secret producer and its piped consumer start together.
-            # Reload after EOF so the producer's completed call is retained.
-            state = json.loads(state_path.read_text())
-            state["calls"].append(call)
-            docs = list(yaml.safe_load_all(raw))
+            docs = list(yaml.safe_load_all(stdin_payload))
             if args == ["apply", "-f", "-", "--server-side", "--force-conflicts"]:
                 if len(docs) != 2 or [d.get("kind") for d in docs if d] != [
                     "GitRepository",

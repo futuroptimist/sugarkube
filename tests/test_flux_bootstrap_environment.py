@@ -1,7 +1,9 @@
 """Exercise the real bootstrap and Just entrypoints without reaching a cluster."""
 
+import io
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -113,6 +115,43 @@ def test_only_selected_overlay_is_submitted(harness, selection, expected):
             "-o",
             "jsonpath={.spec.path}",
         ]
+
+
+def test_stdin_consumer_waits_for_producer_before_first_state_read(tmp_path, monkeypatch):
+    statefile = tmp_path / "state.json"
+    # Model the producer in the middle of writing its receipt. Reading this
+    # before stdin EOF is guaranteed to fail; no timing or scheduling guess.
+    statefile.write_text('{"calls": [')
+    producer = ["kubectl", "create", "secret", "generic", "sops-age"]
+    consumer = ["kubectl", "apply", "-f", "-"]
+    secret = {
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {"name": "sops-age", "namespace": "flux-system"},
+    }
+
+    class ProducerInput(io.StringIO):
+        def read(self, *args, **kwargs):
+            # EOF is only possible after the producer's completed save.
+            statefile.write_text(
+                json.dumps(
+                    {
+                        "calls": [producer],
+                        "secret_exists": False,
+                        "secret_created_dry_run": True,
+                    }
+                )
+            )
+            return super().read(*args, **kwargs)
+
+    monkeypatch.setenv("BOOTSTRAP_TEST_STATE", str(statefile))
+    monkeypatch.setattr(sys, "argv", [str(FAKE_API), *consumer])
+    monkeypatch.setattr(sys, "stdin", ProducerInput(yaml.safe_dump(secret)))
+    runpy.run_path(str(FAKE_API), run_name="__main__")
+    state = json.loads(statefile.read_text())
+    assert state["calls"] == [producer, consumer]
+    assert state["secret_applied"] == secret
+    assert state["secret_exists"] is True
 
 
 @pytest.mark.parametrize("secret_exists", [True, False])
