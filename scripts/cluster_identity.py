@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -18,10 +19,15 @@ def norm_env(value: str) -> str:
     return "staging" if value == "int" else value
 
 
-def run_kubectl(kubeconfig: str, args: list[str]) -> subprocess.CompletedProcess[str]:
+def run_kubectl(
+    kubeconfig: str, args: list[str], *, timeout: int | None = None
+) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["KUBECONFIG"] = kubeconfig
-    return subprocess.run(["kubectl", "--kubeconfig", kubeconfig, *args], env=env, text=True, capture_output=True, check=False)
+    return subprocess.run(
+        ["kubectl", "--kubeconfig", kubeconfig, *args], env=env,
+        text=True, capture_output=True, check=False, timeout=timeout,
+    )
 
 
 def safe_info(kubeconfig: str) -> tuple[str, str]:
@@ -108,12 +114,117 @@ def load_identity(kubeconfig: str, requested: str | None = None) -> tuple[int, s
     return 0, detected
 
 
+STAGING_CONTEXT = "sugar-staging"
+STAGING_NODES = {"sugarkube3", "sugarkube4", "sugarkube5"}
+
+
+def staging_get_failure(stderr: str) -> str:
+    """Classify familiar transport errors without emitting their raw contents."""
+    text = stderr.casefold()
+    categories = (
+        ("AUTH_STOP", ("unauthorized", "provide credentials")),
+        ("RBAC_STOP", ("forbidden",)),
+        ("TLS_STOP", ("certificate", "x509", "tls handshake")),
+        ("DNS_STOP", ("no such host", "server misbehaving")),
+        ("TCP_REFUSED", ("connection refused",)),
+        ("TIMEOUT", ("timeout", "deadline exceeded")),
+        ("ROUTE_STOP", ("no route to host", "network is unreachable")),
+    )
+    for category, phrases in categories:
+        if any(phrase in text for phrase in phrases):
+            return category
+    return "OTHER_READ_STOP"
+
+
+def select_staging(kubeconfig: str | None) -> int:
+    """Select one existing workstation staging kubeconfig, never the default.
+
+    This read-only admission check is not a rollout approval; callers must
+    retain the exact selected file/context and their own operation-specific gates.
+    """
+    def stop(reason: str) -> int:
+        print(f"ERROR: staging selection stopped: {reason}", file=sys.stderr)
+        return 1
+
+    if kubeconfig == "":
+        return stop("explicit kubeconfig is empty")
+    try:
+        path = Path(kubeconfig).expanduser() if kubeconfig is not None else (
+            Path.home() / ".kube" / "config-sugarkube-staging"
+        )
+        if ".." in path.parts or any(ord(char) < 32 for char in str(path)):
+            raise ValueError("ambiguous path")
+        path = Path(os.path.abspath(path))
+
+        def identity() -> tuple[int, int, int, int, int]:
+            if path.resolve(strict=True) != path:
+                raise ValueError("noncanonical path")
+            record = path.stat(follow_symlinks=False)
+            if not stat.S_ISREG(record.st_mode) or record.st_size <= 0:
+                raise ValueError("not a nonempty regular file")
+            return (record.st_dev, record.st_ino, record.st_size,
+                    record.st_mtime_ns, record.st_ctime_ns)
+
+        before = identity()
+    except (OSError, ValueError, RuntimeError):
+        return stop("missing or noncanonical staging kubeconfig; use the existing dedicated file")
+
+    try:
+        context = run_kubectl(str(path), ["config", "current-context"], timeout=10)
+        if context.returncode != 0 or context.stdout.strip() != STAGING_CONTEXT:
+            return stop("current context is not sugar-staging")
+        if identity() != before:
+            return stop("kubeconfig changed during selection")
+        try:
+            response = run_kubectl(
+                str(path), ["--context", STAGING_CONTEXT, "--request-timeout=10s",
+                            "get", "nodes", "-o", "json"], timeout=15,
+            )
+        except subprocess.TimeoutExpired:
+            return stop("node GET: TIMEOUT")
+        except OSError:
+            return stop("node GET: LOCAL_EXEC_STOP")
+        if response.returncode != 0:
+            return stop(f"node GET: {staging_get_failure(response.stderr)}")
+        if len(response.stdout) > 2_000_000:
+            return stop("node GET: OUTPUT_LIMIT_STOP")
+        items = json.loads(response.stdout)["items"]
+        if not isinstance(items, list) or len(items) != len(STAGING_NODES):
+            return stop("unexpected staging node inventory")
+        names = set()
+        for item in items:
+            metadata = item["metadata"]
+            name, labels = metadata["name"], metadata["labels"]
+            if name not in STAGING_NODES or name in names or (
+                labels.get("sugarkube.cluster") != "sugar"
+                or labels.get("sugarkube.env") != "staging"
+            ):
+                return stop("unexpected staging node identity")
+            names.add(name)
+        if identity() != before:
+            return stop("kubeconfig changed during selection")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            subprocess.TimeoutExpired):
+        return stop("staging identity could not be verified")
+
+    # Only the caller-selected local path is printed. Never print kubeconfig
+    # contents, node payloads, endpoint details or kubectl error output.
+    print(path)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["detect", "assert"])
-    parser.add_argument("--kubeconfig", required=True)
+    parser.add_argument("command", choices=["detect", "assert", "select-staging"])
+    parser.add_argument("--kubeconfig")
     parser.add_argument("--env", default="")
     args = parser.parse_args()
+    if args.command == "select-staging":
+        if args.env:
+            parser.error("select-staging does not accept --env")
+        return select_staging(args.kubeconfig)
+    if args.kubeconfig is None:
+        parser.error("--kubeconfig is required")
     kubeconfig = str(Path(args.kubeconfig).expanduser())
     requested = norm_env(args.env) if args.env else None
     if args.command == "assert" and not requested:
@@ -140,6 +251,7 @@ def main() -> int:
     else:
         print(detected)
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

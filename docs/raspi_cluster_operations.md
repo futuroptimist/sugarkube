@@ -499,6 +499,30 @@ returned, any node lacks `sugarkube.env`, node labels contain mixed environments
 or the requested `env=` differs from the single normalized environment reported
 by the nodes.
 
+For **staging-only workstation readbacks**, use the already provisioned dedicated
+`$HOME/.kube/config-sugarkube-staging` file instead of assuming that the default
+`~/.kube/config` contains the staging context. The setup recipe above copies and
+renames a Pi kubeconfig; it is not a workstation context selector. The existing
+cluster identity helper provides a read-only selection mode:
+
+```bash
+STAGING_KUBECONFIG="$(python3 scripts/cluster_identity.py select-staging)" &&
+  kubectl --kubeconfig "$STAGING_KUBECONFIG" --context sugar-staging get nodes
+```
+
+Run this from the repository root. The selection checks the dedicated file,
+its current context, and the exact three staging nodes and their cluster and
+environment labels before returning the file path. An explicitly supplied
+`--kubeconfig /path/to/existing-staging-config` replaces the dedicated path; the
+same identity checks still apply. Missing, symbolic-link, wrong-context or
+wrong-cluster inputs stop rather than falling back to the default or ambient
+`KUBECONFIG`. Node read failures report only a fixed category (for example,
+`TCP_REFUSED`, `DNS_STOP`, `TLS_STOP` or `TIMEOUT`), not raw endpoint or
+credential output. No kubeconfig is copied, merged or modified. Pass the returned file
+and explicit context to subsequent commands; the selection is a point-in-time
+check, not permission to mutate the cluster or a replacement for each operation's
+existing identity and approval gates. Do not switch contexts to bypass a stop.
+
 Verify workloads across all namespaces:
 
 ```bash
