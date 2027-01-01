@@ -5,8 +5,11 @@ This is the image-only maintenance path for the existing token-mode
 automatically. The owner performs each live operation in a separately approved
 window. Never run it in CI or invoke the legacy `cf-tunnel-install` to update a
 live tunnel. That installer now stops on an existing connector regardless of
-requested environment; its initial-install path remains available. The installer may reconcile chart values, update the token and
-recreate resources; its non-staging branch is not a production promotion path.
+requested environment; its initial-install path remains available only for a
+genuinely absent connector and release, with a create-only missing Secret after
+the exact Helm claim. It does not reconcile an existing release, update its
+token or perform an automatic reset, retry or rollback. Its non-staging branch
+is not a production promotion path.
 
 ## Security pin and scope
 

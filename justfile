@@ -545,13 +545,12 @@ origin_cert_guidance := """
 
         cloudflared tunnel --no-autoupdate run --token <TOKEN>
 
-      Copy only <TOKEN> into CF_TUNNEL_TOKEN (not an Access service token, not the full command).
+      For a separately approved initial installation, the owner uses only <TOKEN> in $CF_TUNNEL_TOKEN
+      (not an Access service token or the full command). Do not read or print the existing Secret value.
     - In the dashboard/API, confirm the tunnel is remote-managed (config_src="cloudflare"), not a locally-managed
-      tunnel created solely with cert.pem + credentials.json. Recreate the tunnel via the remote-managed guide if needed.
-    - After correcting the token/tunnel, run:
-
-        just cf-tunnel-reset
-        just cf-tunnel-install env=dev token="$CF_TUNNEL_TOKEN"
+      tunnel created solely with cert.pem + credentials.json.
+    - Stop for owner diagnosis. Reconcile exact context, workload, release and Secret reference read-only.
+      Reset, reinstall, token rotation or tunnel replacement require separate explicit owner approval.
 """
 
 cf-tunnel-install env='dev' token='':
@@ -768,7 +767,7 @@ cf-tunnel-reset:
         helm -n cloudflare uninstall cloudflare-tunnel || true
     fi
 
-    echo "Cloudflare Tunnel reset complete. Re-run 'just cf-tunnel-install env=<env>' after exporting CF_TUNNEL_TOKEN to reinstall."
+    echo "Cloudflare Tunnel reset commands returned. Verify release/workload absence and retained Secret metadata; separate owner approval is required before initial installation."
 
 # Show Cloudflare Tunnel status and recent logs (for debugging rollout failures).
 cf-tunnel-debug:

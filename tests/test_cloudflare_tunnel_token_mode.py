@@ -587,8 +587,10 @@ def test_guidance_is_not_eagerly_expanded_under_nounset(
     assert "cat >&2 <<'ORIGIN_CERT_GUIDANCE'" in cf_recipe_body
     assert 'origin_cert_guidance="{{ origin_cert_guidance }}"' not in cf_recipe_body
     assert 'origin_cert_guidance="' not in cf_recipe_body
-    guidance_example = "token" + '="$CF_TUNNEL_TOKEN"'
-    assert guidance_example in origin_cert_guidance_text
+    assert "$CF_TUNNEL_TOKEN" in origin_cert_guidance_text
+    assert "just cf-tunnel-reset" not in origin_cert_guidance_text
+    assert "just cf-tunnel-install" not in origin_cert_guidance_text
+    assert "separate explicit owner approval" in origin_cert_guidance_text
 
 
 def test_initial_install_requires_and_creates_secret_from_out_of_band_token() -> None:
@@ -707,3 +709,31 @@ def test_initial_secret_created_only_after_claim_and_no_helm_wait(tmp_path):
         "kubectl:-n cloudflare create -f -"
     )
     assert "synthetic-test-token" not in result.stdout + result.stderr + calls
+
+
+def test_current_cloudflare_recovery_guidance_is_read_only_and_owner_gated(
+    origin_cert_guidance_text,
+):
+    text = CLOUDFLARE_DOC.read_text()
+    current, historical = text.split("### Historical post-merge rollout and recovery drill", 1)
+    recovery = current.split("### Recovery and reset", 1)[1].split("## Step 3", 1)[0]
+    origin = current.split("### If you see origin certificate errors", 1)[1].split(
+        "### If an app", 1
+    )[0]
+    assert "just cf-tunnel-debug" in recovery
+    for section in (recovery, origin):
+        assert "separate explicit owner approval" in " ".join(section.split())
+        assert "just cf-tunnel-reset" not in section
+        assert "just cf-tunnel-install" not in section
+    assert "does not perform teardown, automatic retry or rollback" in " ".join(recovery.split())
+    assert "do not execute these historical commands" in historical
+    assert "old installer invocation is no longer valid" in historical
+    assert "not an authorized" in " ".join(historical.split())
+    maintenance = (REPO_ROOT / "docs/cloudflare-tunnel-image-maintenance.md").read_text()
+    assert "does not reconcile an existing release" in maintenance
+    assert "automatic reset, retry or rollback" in maintenance
+    assert "separate explicit owner approval" in origin_cert_guidance_text
+    reset = _extract_recipe_body("cf-tunnel-reset")
+    assert "reset commands returned" in reset
+    assert "separate owner approval is required" in reset
+    assert "Re-run 'just cf-tunnel-install" not in reset

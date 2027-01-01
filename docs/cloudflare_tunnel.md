@@ -250,16 +250,11 @@ To fix:
 
 - Double-check that you created the tunnel in the dashboard as described in Step 1 (remotely
   managed).
-- Regenerate or recopy the tunnel token from the **Edit tunnel → Install and run a connector** page,
-  paste it into `CF_TUNNEL_TOKEN`, then rerun:
-
-  ```bash
-  just cf-tunnel-reset
-  just cf-tunnel-install env=dev token="$CF_TUNNEL_TOKEN"
-  ```
-
-- If in doubt, delete and recreate the tunnel in the dashboard using the current remotely-managed
-  flow, then update the token in your cluster.
+- Confirm the failing connector's exact environment, release, deployment and Secret reference
+  using read-only diagnostics. Do not read or print Secret values.
+- Stop for owner diagnosis if a token or tunnel configuration is suspected. Token rotation,
+  dashboard tunnel replacement, reset or initial installation require separate explicit owner
+  approval. Never reset or reinstall as an automatic recovery step.
 
 Once `cloudflared` runs with the correct token, Cloudflare links the named tunnel to the cluster so
 requests to your mapped hostnames (for example `staging.democratized.space`,
@@ -300,39 +295,32 @@ changing Kubernetes or token.place code.
 
 ### Recovery and reset
 
-If rollout gets stuck (CrashLoopBackOff, old ReplicaSets, etc.), use the built-in teardown helpers to
-return to a clean token-mode state:
+If rollout gets stuck (CrashLoopBackOff, old ReplicaSets, etc.), stop automatic mutation and
+reconcile the exact environment, Helm release, Deployment and pod state first. In the
+owner-approved context, inspect status and logs read-only:
 
-- Inspect status and logs:
+```bash
+just cf-tunnel-debug
+```
 
-  ```bash
-  just cf-tunnel-debug
-  ```
+Review logs privately. Look for `Updated to new configuration` and confirm the intended
+hostname appears. If the tunnel is connected but the Kubernetes app ingress is not created yet,
+a `404` is expected until that ingress exists. Confirm Secret metadata and references without
+reading its value. An outdated image belongs to the [guarded image-only maintenance path](cloudflare-tunnel-image-maintenance.md),
+not a reset or reinstall.
 
-  In `cf-tunnel-debug` logs, look for `Updated to new configuration` and confirm your target
-  hostname appears. If the tunnel is connected but the Kubernetes app ingress is not created yet,
-  a `404` is expected until that ingress exists.
+`cf-tunnel-install` is initial-only. It refuses an existing or ambiguous connector or Helm
+release and does not perform teardown, automatic retry or rollback. If an attempted initial
+installation or image maintenance stops, preserve all receipts and reconcile read-only before
+considering another separately approved operation. Do not recreate or rotate a Secret or tunnel.
 
-- If logs warn that the cloudflared image is outdated, treat that as a separate maintenance item.
-  Do not block app deployment when the tunnel is connected and hostname routes work.
-
-- Hard reset the deployment/configmap/pods while preserving the `tunnel-token` Secret:
-
-  ```bash
-  just cf-tunnel-reset
-  ```
-
-  This is safe to re-run; uncomment the Secret delete inside the recipe only if you intentionally
-  want to remove the stored token.
-
-- Reinstall in token mode after a reset:
-
-  ```bash
-  just cf-tunnel-install env=dev token="$CF_TUNNEL_TOKEN"
-  ```
-
-The installer performs a teardown-and-retry if the first rollout fails, so rerunning the recipes is
-the canonical way to recover a wedged connector without losing the saved token.
+`cf-tunnel-reset` is a separate destructive recovery action, not the routine next step. It can
+remove the Deployment, pods, ConfigMap and Helm release and interrupt every existing
+connector. Do not invoke it or uncomment Secret deletion as part of diagnosis. Any such
+operation requires separate explicit owner approval of the exact environment and recovery plan.
+A reset command returning is not proof that all resources are absent; independently verify
+the resulting release, workload and retained Secret metadata before separately approving
+a genuinely initial installation.
 
 ## Step 3 – Publish application routes for one environment tunnel
 
@@ -484,15 +472,17 @@ and loaded/non-firing alerts. It never reads Secret data.
 
 The following is the historical 2026.7.3 rollout and drill record, not the current upgrade procedure.
 Use [guarded image maintenance](cloudflare-tunnel-image-maintenance.md) for the current image.
-This historical procedure was manual, staging-only, and was never intended to run in CI. Obtain owner authorization and a
-maintenance window before starting. The live `cloudflare/cloudflare-tunnel` Helm release installed
-by `just cf-tunnel-install` is the intended reconciliation path. The dormant `platform/cloudflared`
-Flux resources use a different namespace and credential contract; do not reconcile or adopt them as
-part of this rollout.
+This historical procedure was manual, staging-only, and was never intended to run in CI.
+The archived sequence below preserves the former commands and acceptance criteria for
+incident context only; **do not execute these historical commands**. It required owner
+authorization and a maintenance window. At that time the old installer was used to reconcile
+the live `cloudflare/cloudflare-tunnel` Helm release. The current initial-only installer refuses
+that operation. The dormant `platform/cloudflared` Flux resources use a different namespace
+and credential contract; they were not adopted.
 
-1. Select staging and prove ownership before mutation:
+1. The historical preflight selected staging and checked ownership before mutation:
 
-   ```bash
+   ```text
    just assert-cluster-env env=staging
    test "$(kubectl config current-context)" = sugar-staging
    helm -n cloudflare list --filter '^cloudflare-tunnel$'
@@ -500,17 +490,16 @@ part of this rollout.
    kubectl -n cloudflare get secret tunnel-token -o name
    ```
 
-   Stop unless exactly one deployed `cloudflare-tunnel` release exists and the Deployment is
-   Helm-managed. Do not print, replace, rotate, or recreate the existing Secret. Remote-managed host
-   routes stay in Cloudflare and are not part of this repository rollout.
+   The former gate required exactly one deployed `cloudflare-tunnel` release and a
+   Helm-managed Deployment. The existing Secret was not printed, replaced, rotated or recreated.
+   Remote-managed host routes stayed in Cloudflare.
 
-2. Record `helm -n cloudflare history cloudflare-tunnel`, the current revision, public endpoint
-   results, pod/node placement, and image. The preflight-confirmed Secret is preserved: supply no
-   token argument or `CF_TUNNEL_TOKEN` value, and do not read, print, or reapply the token. Run
-   `just cf-tunnel-install env=staging`. Watch
-   `kubectl -n cloudflare rollout status deploy/cloudflare-tunnel --timeout=5m` and confirm at every
-   transition that at least one old or new pod remains Ready.
-3. Run `just cf-tunnel-verify env=staging`; verify two Ready pods on separate nodes, version
+2. Historical evidence included `helm -n cloudflare history cloudflare-tunnel`, revision, public
+   endpoint results, pod/node placement and image. The former procedure used the historical
+   `just cf-tunnel-install env=staging` reconciliation without a token argument or Secret value.
+   It watched `kubectl -n cloudflare rollout status deploy/cloudflare-tunnel --timeout=5m`
+   to require at least one old or new pod Ready. This old installer invocation is no longer valid.
+3. The historical verifier `just cf-tunnel-verify env=staging` required two Ready pods on separate nodes, version
    `2026.7.3`, readiness-only `/ready`, two Prometheus targets, four HA connections per connector,
    healthy alerts, and every approved staging public endpoint.
 4. A pod-deletion drill is not an acceptable WAN-recovery test: it proves replacement, not that the
@@ -529,29 +518,30 @@ part of this rollout.
    service impact. Treat the attempt as an **inconclusive dependency-loss test**, not evidence that the
    same processes survive and reconnect after WAN loss. Operator captures remain local and must not be
    committed.
-5. Use the repository-owned helper for any future, separately authorized attempt. Its default is a
-   non-mutating plan:
+5. The repository-owned helper used a default non-mutating plan. The following
+   invocations are retained from that historical qualification; a future drill
+   requires separately reviewed source, version and owner approval:
 
-   ```bash
+   ```text
    just cf-tunnel-wan-dependency-loss-drill env=staging
    ```
 
-   Before any live preflight, use a **separate, read-only approval gate** to inspect the
-   `monitoring/kube-prometheus-stack` Helm history. Confirm that it has exactly one deployed entry,
+   The former live preflight required a **separate, read-only approval gate** to inspect the
+   `monitoring/kube-prometheus-stack` Helm history, confirm exactly one deployed entry,
    review that entry's positive-integer revision with the change approver, and record the approved
    coordinate out of band. The drill deliberately does not query Helm to choose or approve this value,
-   and no revision shown by a prior capture is a permanent default. After that independent review,
-   enter the reviewed coordinate when prompted and run the read-only manual-node plan:
+   and no revision shown by a prior capture is a permanent default. The former
+   read-only manual-node plan used the independently reviewed coordinate:
 
-   ```bash
+   ```text
    read -r -p 'Approved observability Helm revision: ' APPROVED_OBSERVABILITY_REVISION
    CF_DRILL_EXPECTED_OBSERVABILITY_REVISION="${APPROVED_OBSERVABILITY_REVISION}" \
      CF_DRILL_APPROVED_REVISION="$(git rev-parse HEAD)" \
      just cf-tunnel-wan-dependency-loss-drill env=staging --manual-node-plan
    ```
 
-   Do not use a command substitution from `helm history` in this invocation: that would silently
-   discover rather than explicitly approve the coordinate. The default plan above remains fully
+   The historical invocation intentionally omitted command substitution from
+   `helm history`: that would silently discover rather than explicitly approve the coordinate. The default plan above remains fully
    offline and needs neither approval variable. The manual-node-plan and execute paths require
    `CF_DRILL_EXPECTED_OBSERVABILITY_REVISION` to be a canonical positive decimal integer and fail
    closed unless exactly one deployed observability history entry matches it.
@@ -609,18 +599,20 @@ part of this rollout.
    the exact nftables tables and watchdog units absent, both original connectors healthy, all 16
    staging endpoints HTTP 200, unchanged Helm histories and Secret metadata, and a passing repository
    verifier. This was a **failed proof contract**, not a passing drill and not evidence for #2407.
-   A live retry requires this fix to be merged, a fresh read-only gate, newly approved exact main and
-   observability revisions, and separate explicit staging authorization. Production remains out of
-   scope, and no Helm deployment is required for this helper-only correction.
+   At the time, a live retry required the helper fix to be merged, a fresh read-only gate,
+   newly approved exact main and observability revisions, and separate explicit staging
+   authorization; production was out of scope. No Helm deployment was needed for that
+   helper-only correction. This historical record does not approve another drill.
 
-Rollback immediately if no connector stays Ready, a public endpoint fails for two consecutive
-one-minute checks, a replacement does not reach four HA connections within five minutes, metrics
-remain below two healthy targets, or a new critical alert fires. Use
-`helm -n cloudflare rollback cloudflare-tunnel <recorded-revision> --wait --timeout 5m`, then restore
-the repository-owned monitoring manifest if needed and re-run the public checks. Because Helm 0.3.2
-does not retain the post-install lifecycle patch in an older revision, rollback is an emergency
-availability action; do not delete or alter `tunnel-token`, and stop for owner review before any
-further rollout.
+Historical emergency rollback criteria were no Ready connector, two consecutive failed
+one-minute public endpoint checks, replacement not reaching four HA connections within five
+minutes, fewer than two healthy targets, or a new critical alert. The former runbook
+documented `helm -n cloudflare rollback cloudflare-tunnel <recorded-revision> --wait --timeout 5m`
+and restoring the monitoring manifest if needed. This is archival context, not an authorized
+current rollback command. Helm 0.3.2 does not retain the post-install lifecycle patch in older
+revisions. Current image-only maintenance stops for owner diagnosis and requires a separately
+approved exact [emergency rollback plan](cloudflare-tunnel-image-maintenance.md#emergency-rollback);
+do not run the historical Helm rollback or alter the stored Secret.
 
 The connector token remains out of band. It is never stored in Git, metrics, test fixtures, operator
 captures, or commands that print its value.
