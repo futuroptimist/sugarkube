@@ -588,7 +588,23 @@ def test_rollback_requires_second_explicit_emergency_approval(monkeypatch, tmp_p
     assert FakeCluster.attempts[0][-1]["value"] == upgrade.OLD["staging"][0]
 
 
-@pytest.mark.parametrize("case", ["good", "inf", "nonunit", "fraction", "stale", "rule_age"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "good",
+        "inf",
+        "nonunit",
+        "fraction",
+        "stale",
+        "rule_age",
+        "rule_z",
+        "rule_nano_z",
+        "rule_stale_z",
+        "rule_future_z",
+        "rule_naive",
+        "rule_invalid_offset",
+    ],
+)
 def test_real_prometheus_paths_and_exact_fresh_values(monkeypatch, tmp_path, case):
     import urllib.parse
 
@@ -607,7 +623,24 @@ def test_real_prometheus_paths_and_exact_fresh_values(monkeypatch, tmp_path, cas
         assert path.startswith(prefix)
         assert "/api/v1/api/v1/" not in path
         if path.endswith("rules?type=alert"):
-            evaluation = upgrade.now() - dt.timedelta(seconds=120 if case == "rule_age" else 5)
+            evaluation = upgrade.now() - dt.timedelta(
+                seconds=(
+                    120
+                    if case in ("rule_age", "rule_stale_z")
+                    else -5 if case == "rule_future_z" else 5
+                )
+            )
+            formatted = evaluation.isoformat()
+            if case == "rule_z":
+                formatted = evaluation.strftime("%Y-%m-%dT%H:%M:%SZ")
+            if case in ("rule_nano_z", "rule_stale_z", "rule_future_z"):
+                formatted = (
+                    evaluation.strftime("%Y-%m-%dT%H:%M:%S") + f".{evaluation.microsecond:06d}123Z"
+                )
+            if case == "rule_naive":
+                formatted = evaluation.replace(tzinfo=None).isoformat()
+            if case == "rule_invalid_offset":
+                formatted = evaluation.isoformat().replace("+00:00", "+00:60")
             return json.dumps(
                 {
                     "status": "success",
@@ -619,7 +652,7 @@ def test_real_prometheus_paths_and_exact_fresh_values(monkeypatch, tmp_path, cas
                                         "name": name,
                                         "health": "ok",
                                         "state": "inactive",
-                                        "lastEvaluation": evaluation.isoformat(),
+                                        "lastEvaluation": formatted,
                                     }
                                     for name in upgrade.RULES
                                 ]
@@ -648,7 +681,7 @@ def test_real_prometheus_paths_and_exact_fresh_values(monkeypatch, tmp_path, cas
         )
 
     monkeypatch.setattr(c, "kube", kube)
-    if case == "good":
+    if case in ("good", "rule_z", "rule_nano_z"):
         c.edge([{"name": name} for name in names])
         assert len(calls) == 5
     else:
@@ -1314,3 +1347,46 @@ def test_sync_attempt_registry_directory_entries_leaf_to_owner_home(monkeypatch,
     assert observed == expected
     with pytest.raises(upgrade.Stop, match="path changed"):
         upgrade.sync_attempt_registry(tmp_path.parent / "fixture.json")
+
+
+@pytest.mark.parametrize(
+    "fraction,expected",
+    [("", 0), (".1", 100000), (".1234", 123400), (".123456", 123456), (".123456789", 123456)],
+)
+def test_rfc3339_utc_and_offset_precision(fraction, expected):
+    utc = upgrade.instant("2027-01-01T01:00:00" + fraction + "Z")
+    offset = upgrade.instant("2027-01-01T03:30:00" + fraction + "+02:30")
+    assert utc == offset == dt.datetime(2027, 1, 1, 1, 0, 0, expected, tzinfo=dt.timezone.utc)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2027-01-01T01:00:00",
+        "2027-01-01T01:00:00z",
+        "2027-01-01T01:00:00+00:60",
+        "2027-01-01T01:00:00+24:00",
+        "2027-01-01T01:00:00.1234567890Z",
+        "2027-02-30T01:00:00Z",
+        "2027-01-01T01:00:60Z",
+        "2027-01-01T01:00:00ZZ",
+    ],
+)
+def test_rfc3339_rejects_invalid_or_naive(value):
+    with pytest.raises((upgrade.Stop, ValueError)):
+        upgrade.instant(value)
+
+
+def test_rfc3339_owner_window_boundaries_are_unchanged():
+    current = upgrade.instant("2027-01-01T01:00:00.123456789Z")
+    plan = {"captured": "2027-01-01T00:50:00.123456Z"}
+    checksum = upgrade.digest(plan)
+    upgrade.owner_window(plan, checksum, "2027-01-01T01:06:00.123456Z", current)
+    upgrade.owner_window(plan, checksum, "2027-01-01T02:00:00.123456Z", current)
+    for end in ("2027-01-01T01:06:00.123455Z", "2027-01-01T02:00:00.123457Z"):
+        with pytest.raises(upgrade.Stop):
+            upgrade.owner_window(plan, checksum, end, current)
+    with pytest.raises(upgrade.Stop):
+        upgrade.owner_window(
+            plan, checksum, "2027-01-01T01:06:00.123456Z", current + dt.timedelta(microseconds=1)
+        )

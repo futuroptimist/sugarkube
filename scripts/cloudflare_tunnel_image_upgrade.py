@@ -140,7 +140,17 @@ def now():
 
 
 def instant(s):
-    result = dt.datetime.fromisoformat(s)
+    # Python 3.10 accepts neither RFC3339 Z nor arbitrary fractional precision.
+    # Normalize valid RFC3339 timestamps to datetime's microsecond precision.
+    match = re.fullmatch(
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+        r"(?:\.([0-9]{1,9}))?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
+        s,
+    )
+    require(match is not None, "timestamp must be timezone-qualified RFC3339")
+    base, fraction, offset = match.groups()
+    normalized = base + ("." + fraction[:6].ljust(6, "0") if fraction else "")
+    result = dt.datetime.fromisoformat(normalized + ("+00:00" if offset == "Z" else offset))
     require(result.tzinfo is not None, "window must include timezone")
     return result
 

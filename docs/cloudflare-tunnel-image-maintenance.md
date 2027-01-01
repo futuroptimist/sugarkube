@@ -83,7 +83,11 @@ guarantee of admission. If production lacks any prerequisite, stop; do not
 change its strategy or monitoring in this upgrade.
 
 Review the private plan and its printed SHA-256. Apply only with a new explicit
-owner approval of that exact checksum and a bounded maintenance window:
+owner approval of that exact checksum and a bounded maintenance window. Give
+the window end as a timezone-qualified RFC3339 timestamp (for example, UTC with
+`Z` or an explicit offset). The parser accepts Prometheus fractional seconds
+through nanosecond precision and uses Python datetime microsecond precision
+without changing the freshness or approval-window checks:
 
 ```bash
 python3 scripts/cloudflare_tunnel_image_upgrade.py apply \
