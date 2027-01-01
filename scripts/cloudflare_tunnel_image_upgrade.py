@@ -477,6 +477,28 @@ def attempt_path(plan):
     return attempt_directory() / (expected + ".json")
 
 
+def sync_attempt_registry(marker):
+    """Commit the marker directory entry and every registry ancestor entry."""
+    directory = marker.parent
+    home = Path.home()
+    require(
+        directory.is_relative_to(home) and directory.resolve(strict=True) == directory,
+        "attempt registry path changed before durable sync",
+    )
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    for path in (directory, *directory.parents):
+        fd = os.open(path, flags)
+        try:
+            require(
+                stat.S_ISDIR(os.fstat(fd).st_mode), "attempt registry ancestor is not a directory"
+            )
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if path == home:
+            break
+
+
 def owner_window(plan, confirmation, end, current):
     require(confirmation == digest(plan), "approval checksum mismatch")
     deadline = instant(end)
@@ -928,7 +950,9 @@ def main():
             "target": plan["target"],
         },
     )
+    sync_attempt_registry(marker)
     require(config_binding(c.config) == plan["kubeconfigHash"], "kubeconfig changed before patch")
+    owner_window(plan, args.confirm, args.window_end, now())
     c.patch(patch_operations(before["deployment"], plan["target"]))
     deadline = min(now() + dt.timedelta(minutes=5), instant(args.window_end))
     observation = 0

@@ -109,8 +109,13 @@ Do not move or
 delete the attempt records. An uncertain attempt requires owner diagnosis.
 The plan expires after ten minutes. The apply rechecks the snapshot and
 requires at least six minutes and no more than an hour remaining. An exclusive
-private attempt receipt is written before a single conditional Deployment image
-patch. Its UID, resource version, container name and old image must match.
+private attempt receipt is written and synced before a single conditional
+Deployment image patch. The registry directory and its parent entries through
+the owner home are synced before mutation; if the local filesystem does not
+support this durability check, the operation stops. After those checks and
+the kubeconfig fingerprint, the approval checksum and maintenance window
+are rechecked immediately before patch submission. The Deployment UID,
+resource version, container name and old image must match.
 There is no automatic retry, second patch, mutation to fix scheduling, or
 automatic rollback. A stop after submission does not cancel the controller's
 rollout: inspect read-only state before considering a new approved operation.

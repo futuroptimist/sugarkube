@@ -178,6 +178,7 @@ def test_existing_installer_never_patches_legacy_version():
 
 
 def test_no_live_mutation_on_failed_plan_or_repeated_attempt(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(upgrade, "attempt_directory", lambda: tmp_path)
     """Exercise the actual CLI entry logic with a synthetic, command-free cluster."""
     plan_path = tmp_path / "plan.json"
@@ -503,6 +504,7 @@ def test_snapshot_qualification_is_fail_closed(monkeypatch, tmp_path, case):
 
 
 def test_rollback_requires_second_explicit_emergency_approval(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(upgrade, "attempt_directory", lambda: tmp_path)
     previous = upgrade.deployment_guard(deployment(), (upgrade.OLD["staging"][0],))
     plan = {
@@ -1050,6 +1052,8 @@ def test_actual_watch_observes_old_new_and_pending_connector(monkeypatch, tmp_pa
         "scrape-timeout",
         "config-rollout",
         "config-receipt",
+        "sync-fails",
+        "sync-window-expired",
     ],
 )
 def test_apply_observes_rollout_and_only_writes_completion_on_success(monkeypatch, tmp_path, case):
@@ -1057,6 +1061,17 @@ def test_apply_observes_rollout_and_only_writes_completion_on_success(monkeypatc
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     now = [dt.datetime(2027, 1, 1, 7, 0, tzinfo=dt.timezone.utc)]
     monkeypatch.setattr(upgrade, "now", lambda: now[0])
+    if case in ("sync-fails", "sync-window-expired"):
+        original_sync = upgrade.os.fsync
+
+        def slow_or_failed_sync(fd):
+            if upgrade.stat.S_ISDIR(upgrade.os.fstat(fd).st_mode):
+                if case == "sync-fails":
+                    raise OSError("synthetic directory sync failure")
+                now[0] += dt.timedelta(minutes=16)
+            return original_sync(fd)
+
+        monkeypatch.setattr(upgrade.os, "fsync", slow_or_failed_sync)
     monkeypatch.setattr(
         upgrade.time,
         "sleep",
@@ -1168,10 +1183,11 @@ def test_apply_observes_rollout_and_only_writes_completion_on_success(monkeypatc
             3 if case == "success" else 2
         )
     else:
-        with pytest.raises(upgrade.Stop):
+        failure = OSError if case == "sync-fails" else upgrade.Stop
+        with pytest.raises(failure):
             upgrade.main()
         assert not Path(str(plan_path) + ".complete").exists()
-    assert len(FakeCluster.patches) == 1
+    assert len(FakeCluster.patches) == (0 if case.startswith("sync-") else 1)
     assert upgrade.attempt_path(plan).is_file()
     if case in ("scrape-pending", "scrape-timeout"):
         observations = sorted(upgrade.attempt_directory().glob("*.observation-*.json"))
@@ -1270,3 +1286,31 @@ def test_config_binding_rejects_unsafe_fixture(tmp_path, monkeypatch, case):
         monkeypatch.setattr(upgrade.os, "read", changed)
     with pytest.raises(upgrade.Stop):
         upgrade.config_binding(config)
+
+
+def test_sync_attempt_registry_directory_entries_leaf_to_owner_home(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    registry = upgrade.attempt_directory()
+    marker = registry / "fixture.json"
+    upgrade.write_new(marker, {"status": "ATTEMPT_ONLY"})
+    parents = [
+        registry,
+        registry.parent,
+        registry.parent.parent,
+        registry.parent.parent.parent,
+        tmp_path,
+    ]
+    expected = [(p.stat().st_dev, p.stat().st_ino) for p in parents]
+    observed = []
+    original_sync = upgrade.os.fsync
+
+    def record(fd):
+        identity = upgrade.os.fstat(fd)
+        observed.append((identity.st_dev, identity.st_ino))
+        return original_sync(fd)
+
+    monkeypatch.setattr(upgrade.os, "fsync", record)
+    upgrade.sync_attempt_registry(marker)
+    assert observed == expected
+    with pytest.raises(upgrade.Stop, match="path changed"):
+        upgrade.sync_attempt_registry(tmp_path.parent / "fixture.json")
