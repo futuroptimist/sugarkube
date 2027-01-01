@@ -517,10 +517,13 @@ environment labels before returning the file path. An explicitly supplied
 same identity checks still apply. Missing, symbolic-link, wrong-context or
 wrong-cluster inputs stop rather than falling back to the default or ambient
 `KUBECONFIG`. Node read failures report only a fixed category (for example,
-`TCP_REFUSED`, `DNS_STOP`, `TLS_STOP` or `TIMEOUT`), not raw endpoint or
-credential output. No kubeconfig is copied, merged or modified. Pass the returned file
-and explicit context to subsequent commands; the selection is a point-in-time
-check, not permission to mutate the cluster or a replacement for each operation's
+`TCP_REFUSED`, `DNS_STOP`, `TLS_STOP`, `TIMEOUT` or `OUTPUT_LIMIT_STOP`), not
+raw endpoint or credential output. On Mac/Linux, subprocess pipes are streamed
+with separate byte caps and a deadline with reserved child cleanup time; an
+unsupported pipe transport stops rather than falling back. No kubeconfig is
+copied, merged or modified. Pass the returned file and explicit context to
+subsequent commands; the selection is a point-in-time check, not permission to
+mutate the cluster or a replacement for each operation's
 existing identity and approval gates. Do not switch contexts to bypass a stop.
 
 Verify workloads across all namespaces:
