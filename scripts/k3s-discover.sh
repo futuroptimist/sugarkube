@@ -5680,7 +5680,7 @@ if command -v summary::section >/dev/null 2>&1 && summary_enabled; then
   printf '📚 Documentation:\n'
   printf '   • Cluster setup: docs/raspi_cluster_setup.md\n'
   printf '   • Operations: docs/runbook.md\n'
-  printf '   • GitOps setup: scripts/flux-bootstrap.sh\n'
+  printf '   • GitOps setup: docs/runbook.md (just flux-bootstrap env=%s)\n' "${ENVIRONMENT}"
   printf '\n'
   printf '═══════════════════════════════════════════════════════════════\n'
   printf '\n'

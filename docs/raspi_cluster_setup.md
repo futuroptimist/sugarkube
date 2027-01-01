@@ -463,8 +463,11 @@ same LAN as long as they advertise distinct tokens. The legacy `int` environment
 accepted as a deprecated alias for staging and will emit a warning.
 
 Need deeper operational playbooks? Continue with [docs/runbook.md](./runbook.md). When the
-control plane is steady, bootstrap GitOps with [`scripts/flux-bootstrap.sh`](../scripts/flux-bootstrap.sh)
-or `just flux-bootstrap env=dev`.
+control plane is steady and the source, chart, and secret prerequisites in
+the runbook are verified, bootstrap GitOps with
+[`scripts/flux-bootstrap.sh dev`](../scripts/flux-bootstrap.sh) or
+`just flux-bootstrap env=dev`. Use the actual selected `dev`, `staging`, or
+`prod` environment, not the example if targeting another cluster.
 
 ---
 

@@ -3634,6 +3634,24 @@ platform-apply env='dev':
         printf 'WARNING: env name "int" is deprecated; using env=staging.\n' >&2
         env_name="staging"
     fi
+    case "${env_name}" in
+        dev|staging|prod) ;;
+        *)
+            printf 'ERROR: env must be dev, staging or prod.\n' >&2
+            exit 1
+            ;;
+    esac
+    legacy="$(kubectl -n flux-system get kustomization flux-system --ignore-not-found -o name)"
+    if [ -n "${legacy}" ]; then
+        printf 'ERROR: Legacy Flux Kustomization exists; refusing reconciliation pending migration review.\n' >&2
+        exit 1
+    fi
+    expected_path="./clusters/${env_name}"
+    current_path="$(kubectl -n flux-system get kustomization platform -o 'jsonpath={.spec.path}')"
+    if [ "${current_path}" != "${expected_path}" ]; then
+        printf 'ERROR: Flux platform path differs from requested environment; refusing reconciliation.\n' >&2
+        exit 1
+    fi
     flux reconcile kustomization platform \
     --namespace flux-system \
     --with-source

@@ -26,9 +26,11 @@ clusters.
 - **Sanitized bring-up logs:** `just save-logs env=dev` wraps `just up` with the
   log filter. Manually, export `SAVE_DEBUG_LOGS=1`, set `SUGARKUBE_LOG_FILTER`
   to `scripts/filter_debug_log.py`, and run `just up dev`.
-- **Flux bootstrap:** `just flux-bootstrap env=dev` patches and applies the Flux
-  manifests. The manual path is to edit `flux/gotk-sync.yaml` with your repo and
-  apply both Flux YAML files directly.
+- **Flux bootstrap:** `just flux-bootstrap env=dev` renders the selected
+  environment before applying the sync manifest. Use the
+  [environment-scoped Flux procedure](runbook.md#4-bootstrap-flux-and-secrets)
+  instead of applying raw Flux YAML files. Stop on a mismatched platform path
+  or an existing legacy Kustomization; migration requires separate review.
 
 ## Prerequisites
 

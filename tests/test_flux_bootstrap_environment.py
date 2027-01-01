@@ -1,0 +1,236 @@
+"""Exercise the real bootstrap and Just entrypoints without reaching a cluster."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+FAKE_API = ROOT / "tests/fixtures/flux_bootstrap_fake_api.py"
+
+
+@pytest.fixture()
+def harness(tmp_path):
+    """Isolated fake API, genuine repository templates and entrypoints."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for filename in ("scripts/flux-bootstrap.sh", "flux/gotk-sync.yaml", "justfile"):
+        dest = repo / filename
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / filename, dest)
+    for name in ("dev", "staging", "prod"):
+        (repo / "clusters" / name).mkdir(parents=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("kubectl", "flux", "sops"):
+        path = bin_dir / tool
+        path.write_text(
+            '#!/bin/sh\nexec "$BOOTSTRAP_TEST_PYTHON" "$BOOTSTRAP_TEST_FAKE_API" ' f'{tool} "$@"\n'
+        )
+        path.chmod(0o755)
+    kubeconfig = tmp_path / "test-kubeconfig"
+    kubeconfig.touch()
+    statefile = tmp_path / "state.json"
+    env = os.environ.copy()
+    env.pop("CLUSTER_ENV", None)
+    env.update(
+        PATH=f"{bin_dir}:{env['PATH']}",
+        KUBECONFIG=str(kubeconfig),
+        BOOTSTRAP_TEST_STATE=str(statefile),
+        BOOTSTRAP_TEST_PYTHON=sys.executable,
+        BOOTSTRAP_TEST_FAKE_API=str(FAKE_API),
+    )
+
+    def run(args, **initial):
+        state = {"calls": [], "crd": False, "path": None}
+        state.update(initial)
+        statefile.write_text(json.dumps(state))
+        proc = subprocess.run(args, cwd=repo, env=env, text=True, capture_output=True)
+        return proc, json.loads(statefile.read_text())
+
+    return repo, run
+
+
+def bootstrap(*args):
+    return ["bash", str(ROOT / "scripts/flux-bootstrap.sh"), *args]
+
+
+def reconciliations(state):
+    return [call for call in state["calls"] if call[:2] == ["flux", "reconcile"]]
+
+
+@pytest.mark.parametrize(
+    "selection,expected",
+    [("dev", "dev"), ("staging", "staging"), ("prod", "prod"), ("int", "staging")],
+)
+def test_only_selected_overlay_is_submitted(harness, selection, expected):
+    repo, run = harness
+    proc, state = run(bootstrap(selection))
+    assert proc.returncode == 0, proc.stderr
+    path = f"./clusters/{expected}"
+    assert state["path"] == path
+    expected_docs = list(yaml.safe_load_all((repo / "flux/gotk-sync.yaml").read_text()))
+    expected_docs[1]["spec"]["path"] = path
+    assert state["submitted"] == expected_docs
+    calls = state["calls"]
+    submit = calls.index(["kubectl", "apply", "-f", "-", "--server-side", "--force-conflicts"])
+    for crd in (
+        "gitrepositories.source.toolkit.fluxcd.io",
+        "kustomizations.kustomize.toolkit.fluxcd.io",
+    ):
+        assert (
+            calls.index(
+                ["kubectl", "wait", "--for=condition=Established", f"crd/{crd}", "--timeout=60s"]
+            )
+            < submit
+        )
+    assert reconciliations(state) == [
+        ["flux", "reconcile", "source", "git", "flux-system", "--namespace", "flux-system"],
+        [
+            "flux",
+            "reconcile",
+            "kustomization",
+            "platform",
+            "--namespace",
+            "flux-system",
+            "--with-source",
+        ],
+    ]
+    for call in reconciliations(state):
+        assert calls[calls.index(call) - 1] == [
+            "kubectl",
+            "-n",
+            "flux-system",
+            "get",
+            "kustomization",
+            "platform",
+            "-o",
+            "jsonpath={.spec.path}",
+        ]
+
+
+@pytest.mark.parametrize("args", [(), ("unknown",), ("staging", "prod")])
+def test_invalid_selection_never_calls_api(harness, args):
+    _, run = harness
+    proc, state = run(bootstrap(*args))
+    assert proc.returncode != 0
+    assert not state["calls"]
+
+
+@pytest.mark.parametrize("change", ["duplicate", "missing", "wrong"])
+def test_template_drift_never_calls_api(harness, change):
+    repo, run = harness
+    path = repo / "flux/gotk-sync.yaml"
+    text = path.read_text()
+    original = "  path: ./clusters/prod"
+    replacements = {
+        "duplicate": original + "\n" + original,
+        "missing": "",
+        "wrong": "  path: ./clusters/dev",
+    }
+    path.write_text(text.replace(original, replacements[change]))
+    proc, state = run(bootstrap("staging"))
+    assert proc.returncode != 0
+    assert not state["calls"]
+
+
+@pytest.mark.parametrize("current", ["./clusters/prod", ""])
+def test_existing_wrong_or_blank_path_fails_before_mutation(harness, current):
+    _, run = harness
+    proc, state = run(bootstrap("staging"), crd=True, path=current)
+    assert proc.returncode != 0
+    assert len(state["calls"]) == 3
+    assert all(call[0] == "kubectl" and "get" in call for call in state["calls"])
+
+
+@pytest.mark.parametrize("current", [None, "./clusters/prod", "./clusters/staging"])
+def test_legacy_kustomization_stops_before_mutation(harness, current):
+    _, run = harness
+    proc, state = run(bootstrap("staging"), crd=True, path=current, legacy=True)
+    assert proc.returncode != 0
+    assert "Legacy Flux Kustomization" in proc.stderr
+    assert "submitted" not in state
+    assert not reconciliations(state)
+    assert all(call[0] == "kubectl" and "get" in call for call in state["calls"])
+
+
+def test_legacy_kustomization_appearing_after_controllers_stops_sync(harness):
+    _, run = harness
+    proc, state = run(bootstrap("staging"), drift="legacy-controllers")
+    assert proc.returncode != 0
+    assert "submitted" not in state
+    assert not reconciliations(state)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "crd-read",
+        "platform-read",
+        "legacy-read",
+        "crd/gitrepositories.source.toolkit.fluxcd.io",
+        "crd/kustomizations.kustomize.toolkit.fluxcd.io",
+    ],
+)
+def test_required_api_failure_never_submits_sync(harness, failure):
+    _, run = harness
+    proc, state = run(bootstrap("staging"), crd=True, failure=failure)
+    assert proc.returncode != 0
+    assert "submitted" not in state
+    assert not reconciliations(state)
+
+
+@pytest.mark.parametrize("drift", ["controllers", "sync", "source"])
+def test_path_drift_stops_before_next_reconciliation(harness, drift):
+    _, run = harness
+    proc, state = run(bootstrap("staging"), drift=drift)
+    assert proc.returncode != 0
+    assert len(reconciliations(state)) == (1 if drift == "source" else 0)
+    assert ("submitted" in state) == (drift != "controllers")
+
+
+@pytest.mark.parametrize(
+    "requested,current,ok",
+    [
+        ("staging", "./clusters/staging", True),
+        ("int", "./clusters/staging", True),
+        ("prod", "./clusters/staging", False),
+        ("staging", "", False),
+        ("invalid", "./clusters/staging", False),
+    ],
+)
+def test_just_platform_apply_checks_selected_path(
+    harness, ensure_just_available, requested, current, ok
+):
+    _, run = harness
+    proc, state = run(
+        [str(ensure_just_available), "platform-apply", f"env={requested}"], crd=True, path=current
+    )
+    assert (proc.returncode == 0) == ok, proc.stderr
+    assert bool(reconciliations(state)) == ok
+
+
+def test_just_platform_apply_refuses_legacy_kustomization(harness, ensure_just_available):
+    _, run = harness
+    proc, state = run(
+        [str(ensure_just_available), "platform-apply", "env=staging"],
+        crd=True,
+        path="./clusters/staging",
+        legacy=True,
+    )
+    assert proc.returncode != 0
+    assert not reconciliations(state)
+    assert all(call[0] == "kubectl" and "get" in call for call in state["calls"])
+
+
+def test_just_bootstrap_forwards_selected_environment(harness, ensure_just_available):
+    _, run = harness
+    proc, state = run([str(ensure_just_available), "flux-bootstrap", "env=staging"])
+    assert proc.returncode == 0, proc.stderr
+    assert state["path"] == "./clusters/staging"
