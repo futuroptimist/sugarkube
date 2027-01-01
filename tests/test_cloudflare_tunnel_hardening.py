@@ -12,7 +12,8 @@ def docs(path):
             "-ryaml",
             "-rjson",
             "-e",
-            "docs=[]; YAML.load_stream(File.read(ARGV[0])) { |d| docs << d }; puts JSON.generate(docs)",
+            "docs=[]; YAML.load_stream(File.read(ARGV[0])) { |d| docs << d }; "
+            "puts JSON.generate(docs)",
             str(ROOT / path),
         ],
         check=True,
@@ -27,7 +28,9 @@ def test_values_preserve_remote_managed_ha_contract():
     assert values["replicaCount"] == 2
     assert values["image"] == {
         "repository": "cloudflare/cloudflared",
-        "tag": "2026.7.3",
+        "tag": (
+            "2026.12.2@sha256:" "1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4"
+        ),
         "pullPolicy": "IfNotPresent",
     }
     assert values["cloudflare"]["secretName"] == "tunnel-token"

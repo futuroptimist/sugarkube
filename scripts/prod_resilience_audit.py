@@ -21,8 +21,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_NODES = {"sugarkube0", "sugarkube1", "sugarkube2"}
 EXPECTED_IMAGE = (
-    "cloudflare/cloudflared:2026.7.3@sha256:"
-    "e39ee8da81ad5e05d77f38d2f51c60ca51bf2a8450ac3abab50c17fdb91d91bf"
+    "cloudflare/cloudflared:2026.12.2@sha256:"
+    "1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4"
 )
 TARGETS = ROOT / "config/prod-resilience-audit-targets.json"
 MAX_PROBE_WORKERS = 8

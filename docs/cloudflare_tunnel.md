@@ -89,7 +89,8 @@ Refer to Cloudflare’s guide for full details:
 
 This is the “Install and run a connector” step from the Cloudflare UI. It must run on a node in the
 k3s cluster (for example, `sugarkube0`), **not** on your workstation. `just cf-tunnel-install` is
-the canonical way to install the connector on the Pi. The recipe deploys Cloudflare’s **token-based
+the canonical way to initially install the connector on the Pi. Existing connector image
+maintenance uses the [guarded image-only helper](cloudflare-tunnel-image-maintenance.md). The recipe deploys Cloudflare’s **token-based
 connector mode**: the pod sets `TUNNEL_TOKEN` from the `tunnel-token` Secret and runs `cloudflared tunnel --no-autoupdate run --token "$TUNNEL_TOKEN"`
 (plus metrics flags) with **no** `cert.pem` or `credentials.json`.
 
@@ -151,7 +152,7 @@ Run these commands on `sugarkube0` (or whichever node has the Sugarkube checkout
 
 4. Verify readiness (Pods should report `/ready` = `200`):
 
-   The `cloudflare/cloudflared:2026.7.3` image is minimal and does **not** ship `curl`, so
+   The `cloudflare/cloudflared:2026.12.2` image is minimal and does **not** ship `curl`, so
    `kubectl exec ... curl ...` fails with `executable file not found in $PATH`. Kubernetes already
    probes `http://localhost:2000/ready`, so manual checks are optional. If you want to confirm the
    connector yourself, use a two-shell port-forward from `sugarkube0` (or any node with `kubectl`
@@ -438,7 +439,7 @@ replicas use required hostname anti-affinity, rolling updates use `maxUnavailabl
 
 ### Supported version, metrics, and alerts
 
-The staging connector is pinned to `cloudflare/cloudflared:2026.7.3` and the verified multi-platform
+The current source candidate is pinned to `cloudflare/cloudflared:2026.12.2` and the verified multi-platform
 manifest digest. The manifest contains Linux `amd64` and `arm64` images, matching development and
 Pi cluster needs. Never substitute `latest`; review the [official downloads and supported-version
 page](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/)
@@ -472,9 +473,11 @@ It fails closed on the context, chart/release ownership, image, probes, HA sched
 Secret **reference**, Service/ServiceMonitor selectors, two Prometheus targets, HA connection counts,
 and loaded/non-firing alerts. It never reads Secret data.
 
-### Separately authorized post-merge rollout and recovery drill
+### Historical post-merge rollout and recovery drill
 
-This procedure is manual, staging-only, and must never run in CI. Obtain owner authorization and a
+The following is the historical 2026.7.3 rollout and drill record, not the current upgrade procedure.
+Use [guarded image maintenance](cloudflare-tunnel-image-maintenance.md) for the current image.
+This historical procedure was manual, staging-only, and was never intended to run in CI. Obtain owner authorization and a
 maintenance window before starting. The live `cloudflare/cloudflare-tunnel` Helm release installed
 by `just cf-tunnel-install` is the intended reconciliation path. The dormant `platform/cloudflared`
 Flux resources use a different namespace and credential contract; do not reconcile or adopt them as

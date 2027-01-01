@@ -574,6 +574,20 @@ cf-tunnel-install env='dev' token='':
 
     export KUBECONFIG="${HOME}/.kube/config"
 
+    # Initial install only: prevent a requested dev alias from bypassing the live
+    # connector maintenance guard. Check before namespace, credentials or Helm changes.
+    assert_initial_tunnel_install() {
+        # Inspect only Deployment names and labels; include exact name even if labels drift.
+        existing_deployments=$(kubectl get deployment -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/name}{"\n"}{end}')
+        existing_releases=$(helm list -A --all -o json)
+        if grep -Eq '(^cloudflare/cloudflare-tunnel\||\|cloudflare-tunnel$)' <<<"${existing_deployments}" ||
+           ! jq -e 'type == "array" and all(.[]; .name != "cloudflare-tunnel")' <<<"${existing_releases}" >/dev/null; then
+            echo "STOP: existing tunnel or ambiguous discovery. Use guarded image-only maintenance." >&2
+            exit 2
+        fi
+    }
+    assert_initial_tunnel_install
+
     print_origin_cert_guidance() {
         cat >&2 <<'ORIGIN_CERT_GUIDANCE'
     {{ origin_cert_guidance }}
@@ -617,9 +631,9 @@ cf-tunnel-install env='dev' token='':
     echo "Ensure you copied the connector token from the 'tunnel run --token' snippet." >&2
     fi
 
-    kubectl -n cloudflare create secret generic tunnel-token \
-    --from-literal=token="${token}" \
-    --dry-run=client -o yaml | kubectl apply -f -
+    # Create only; a concurrent token Secret is not overwritten. Keep the token out of argv.
+    printf '%s' "${token}" | jq -Rs '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"tunnel-token","namespace":"cloudflare"},"type":"Opaque","stringData":{"token":.}}' |
+      kubectl -n cloudflare create -f -
     fi
 
     helm repo add cloudflare https://cloudflare.github.io/helm-charts --force-update
@@ -630,40 +644,27 @@ cf-tunnel-install env='dev' token='':
     chart_version="0.3.2"
     values_yaml=$(printf '%s\n' \
     'fullnameOverride: cloudflare-tunnel' \
+    'image:' \
+    '  repository: cloudflare/cloudflared' \
+    '  tag: 2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4' \
     'cloudflare:' \
     "  tunnelName: \"${CF_TUNNEL_NAME:-sugarkube-${env_name}}\"" \
     "  tunnelId: \"${CF_TUNNEL_ID:-}\"" \
     '  secretName: tunnel-token' \
     '  ingress: []')
-    helm_values=(--values -)
+    helm_values=(--version "${chart_version}" --values -)
     if [ "${env_name}" = "staging" ]; then
     helm_values=(--version "${chart_version}" --values "${values_file}" \
     --set-string "cloudflare.tunnelName=${CF_TUNNEL_NAME:-sugarkube-${env_name}}" \
     --set-string "cloudflare.tunnelId=${CF_TUNNEL_ID:-}")
     fi
 
-    existing=$(helm -n cloudflare list --filter '^cloudflare-tunnel$' --output json 2>/dev/null || true)
-    if [ -n "${existing}" ]; then
-    status=$(printf '%s\n' "${existing}" | jq -r '.[0].status' 2>/dev/null || echo '')
-    if [ -z "${status}" ]; then
-    helm_status_output=$(helm -n cloudflare status cloudflare-tunnel 2>/dev/null || true)
-    status=$(printf '%s\n' "${helm_status_output}" | grep -oE '^STATUS: (failed|pending-install)' | cut -d' ' -f2 || true)
-    fi
-    if [ "${status}" = "failed" ] || [ "${status}" = "pending-install" ]; then
-    echo "Existing 'cloudflare-tunnel' Helm release is in ${status} state; uninstalling before re-deploy..."
-    helm -n cloudflare uninstall cloudflare-tunnel || true
-    fi
-    fi
-
-    helm_exit_code=0
-    if ! helm upgrade --install cloudflare-tunnel cloudflare/cloudflare-tunnel \
-    --namespace cloudflare \
-    --create-namespace \
-    "${helm_values[@]}" <<<"${values_yaml}"; then
-    helm_exit_code=$?
-    echo "Helm upgrade/install failed; diagnostics to follow:" >&2
-    helm -n cloudflare status cloudflare-tunnel || true
-    kubectl -n cloudflare get deploy,po -l app.kubernetes.io/name=cloudflare-tunnel || true
+    # Recheck after chart prep; Helm install refuses a concurrent/existing release.
+    assert_initial_tunnel_install
+    if ! helm install cloudflare-tunnel cloudflare/cloudflare-tunnel \
+      --namespace cloudflare --create-namespace "${helm_values[@]}" <<<"${values_yaml}"; then
+        echo "Initial Helm install failed; stop without patching any existing connector." >&2
+        exit 1
     fi
 
     if ! kubectl -n cloudflare get deploy cloudflare-tunnel >/dev/null 2>&1; then
@@ -679,7 +680,7 @@ cf-tunnel-install env='dev' token='':
     {"op":"replace","path":"/spec/template/spec/volumes","value":[]},
     {"op":"replace","path":"/spec/template/spec/containers/0/env","value":[{"name":"TUNNEL_TOKEN","valueFrom":{"secretKeyRef":{"name":"tunnel-token","key":"token"}}}]},
     {"op":"replace","path":"/spec/template/spec/containers/0/volumeMounts","value":[]},
-    {"op":"replace","path":"/spec/template/spec/containers/0/image","value":"cloudflare/cloudflared:2024.8.3"},
+    {"op":"replace","path":"/spec/template/spec/containers/0/image","value":"cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4"},
     {"op":"replace","path":"/spec/template/spec/containers/0/command","value":["cloudflared","tunnel","--no-autoupdate","--metrics","0.0.0.0:2000","run"]},
     {"op":"replace","path":"/spec/template/spec/containers/0/args","value":[]}
     ]'
@@ -687,7 +688,7 @@ cf-tunnel-install env='dev' token='':
     kubectl -n cloudflare patch deployment cloudflare-tunnel --type json --patch "${deployment_patch}"
     if [ "${env_name}" = "staging" ]; then
     staging_patch='[
-    {"op":"replace","path":"/spec/template/spec/containers/0/image","value":"cloudflare/cloudflared:2026.7.3@sha256:e39ee8da81ad5e05d77f38d2f51c60ca51bf2a8450ac3abab50c17fdb91d91bf"},
+    {"op":"replace","path":"/spec/template/spec/containers/0/image","value":"cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4"},
     {"op":"replace","path":"/spec/replicas","value":2},
     {"op":"replace","path":"/spec/strategy","value":{"type":"RollingUpdate","rollingUpdate":{"maxUnavailable":0,"maxSurge":1}}},
     {"op":"add","path":"/spec/template/spec/affinity","value":{"podAntiAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":[{"topologyKey":"kubernetes.io/hostname","labelSelector":{"matchLabels":{"app.kubernetes.io/name":"cloudflare-tunnel","app.kubernetes.io/instance":"cloudflare-tunnel"}}}]}}},
@@ -699,8 +700,6 @@ cf-tunnel-install env='dev' token='':
     # These staging owner-scoped resources remain on ClusterIP and select only this release.
     kubectl apply -f "${monitoring_file}"
     fi
-
-    helm_note_printed=0
 
     # Allow up to 180s for rollout to complete; this accounts for image pull times and the deployment reaching ready state.
     if ! kubectl -n cloudflare rollout status deployment/cloudflare-tunnel --timeout=180s; then
@@ -716,11 +715,6 @@ cf-tunnel-install env='dev' token='':
         print_origin_cert_guidance
     fi
     exit 1
-    fi
-
-    if [ "${helm_exit_code:-0}" -ne 0 ] && [ "${helm_note_printed}" -eq 0 ]; then
-    echo "Note: Helm reported errors earlier; token-mode patches still applied." >&2
-    helm_note_printed=1
     fi
 
     printf '%s\n' \

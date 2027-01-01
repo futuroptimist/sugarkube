@@ -76,7 +76,7 @@ def _extract_recipe_body(name: str) -> str:
                 body.append(line)
                 heredoc_end = "PATCH"
                 continue
-            if line and not line[0].isspace() and line.strip() not in {')', 'EOF', 'PATCH'}:
+            if line and not line[0].isspace() and line.strip() not in {")", "EOF", "PATCH"}:
                 break
             body.append(line)
             continue
@@ -99,11 +99,9 @@ def cf_tunnel_route_recipe_body() -> str:
 
 def _run_cf_tunnel_route_recipe(host: str) -> subprocess.CompletedProcess[str]:
     rendered_body = _extract_cf_tunnel_route_recipe_body().replace("{{ host }}", host)
-    script = textwrap.dedent(
-        """#!/usr/bin/env bash
+    script = textwrap.dedent("""#!/usr/bin/env bash
         set -euo pipefail
-        """
-    ) + rendered_body + "\n"
+        """) + rendered_body + "\n"
 
     with tempfile.NamedTemporaryFile("w", delete=False) as f:
         f.write(script)
@@ -126,7 +124,9 @@ def test_cf_tunnel_route_normalizes_host_prefix(host_input: str) -> None:
 def deployment_patch_ops(cf_recipe_body: str) -> list[dict]:
     """Extract and combine the common and staging JSON patch payloads."""
 
-    payloads = re.findall(r"(?:deployment|staging)_patch=\$?'(?P<patch>\[.*?\])'", cf_recipe_body, re.S)
+    payloads = re.findall(
+        r"(?:deployment|staging)_patch=\$?'(?P<patch>\[.*?\])'", cf_recipe_body, re.S
+    )
     assert len(payloads) == 2, "Common and staging patch declarations are required"
     return [operation for payload in payloads for operation in json.loads(payload)]
 
@@ -158,15 +158,13 @@ def test_cf_tunnel_install_heredocs_are_well_formed(cf_recipe_body: str) -> None
 
     for terminator, expected_count in opening_counts.items():
         actual_count = terminator_counts.get(terminator, 0)
-        assert actual_count == expected_count, (
-            f"Expected {expected_count} {terminator!r} terminators but found {actual_count}"
-        )
+        assert (
+            actual_count == expected_count
+        ), f"Expected {expected_count} {terminator!r} terminators but found {actual_count}"
         allow_tabs = terminator_allows_tabs.get(terminator, False)
         assert not any(
             _terminator_has_invalid_whitespace(line, terminator, allow_tabs) for line in body
-        ), (
-            f"Terminator {terminator!r} must not be indented or have trailing whitespace"
-        )
+        ), f"Terminator {terminator!r} must not be indented or have trailing whitespace"
 
 
 def _terminator_has_invalid_whitespace(line: str, terminator: str, allow_tabs: bool) -> bool:
@@ -207,22 +205,30 @@ def _run_cf_tunnel_install_recipe(
     connector_value: str | None = "eyJ" + "synthetic-test-token",
 ) -> subprocess.CompletedProcess[str]:
     rendered_body = _render_cf_recipe(env)
-    script = textwrap.dedent(
-        """#!/usr/bin/env bash
+    script = textwrap.dedent("""#!/usr/bin/env bash
         set -euo pipefail
 
         if [ {{TOKEN_SET}} = yes ]; then
             export CF_TUNNEL_TOKEN={{TOKEN}}
         fi
         helm() {
+            if [ "$*" = "list -A --all -o json" ]; then
+                printf '[]\n'
+                return
+            fi
             printf 'HELM:%s\n' "$*"
             if [ ! -t 0 ]; then
                 sed 's/^/HELM_STDIN:/' <&0
             fi
         }
         kubectl() {
+            if [ "$1 $2 $3" = "get deployment -A" ]; then
+                printf '%s\n' ''
+                return
+            fi
             printf 'KUBECTL:%s\n' "$*"
-            if [ "$*" = "-n cloudflare get secret tunnel-token -o name" ] && [ {{SECRET_EXISTS}} = no ]; then
+            if [ "$*" = "-n cloudflare get secret tunnel-token -o name" ] &&
+                [ {{SECRET_EXISTS}} = no ]; then
                 return 1
             fi
             if [ ! -t 0 ]; then
@@ -231,8 +237,7 @@ def _run_cf_tunnel_install_recipe(
             return 0
         }
 
-        """
-    ) + rendered_body + "\n"
+        """) + rendered_body + "\n"
     script = script.replace("{{SECRET_EXISTS}}", "yes" if secret_exists else "no")
     script = script.replace("{{TOKEN_SET}}", "yes" if connector_value is not None else "no")
     script = script.replace("{{TOKEN}}", json.dumps(connector_value or ""))
@@ -245,26 +250,31 @@ def _run_cf_tunnel_install_recipe(
         environment = os.environ.copy()
         for variable in ("CF_TUNNEL_TOKEN", "CF_TUNNEL_NAME", "CF_TUNNEL_ID"):
             environment.pop(variable, None)
-        return subprocess.run(
-            ["bash", path], env=environment, capture_output=True, text=True
-        )
+        return subprocess.run(["bash", path], env=environment, capture_output=True, text=True)
     finally:
         Path(path).unlink(missing_ok=True)
 
 
 def _run_actual_cf_tunnel_install(
-    tmp_path: Path, *, secret_exists: bool
+    tmp_path: Path, *, secret_exists: bool, existing: bool = False, install_fails: bool = False
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     """Run Just's fully rendered recipe against command-recording stubs."""
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     call_log = tmp_path / "calls.log"
-    stub = textwrap.dedent(
-        """#!/usr/bin/env bash
+    stub = textwrap.dedent("""#!/usr/bin/env bash
         set -Eeuo pipefail
         printf '%s:%s\n' "$(basename "$0")" "$*" >>"${CALL_LOG}"
         if [ "$(basename "$0")" = kubectl ]; then
+            if [ "$1 $2 $3" = "get deployment -A" ]; then
+                if [ "${EXISTING}" = yes ]; then
+                    printf 'cloudflare/cloudflare-tunnel|\n'
+                else
+                    printf '%s\n' ''
+                fi
+                exit
+            fi
             if [ "$*" = "-n cloudflare get secret tunnel-token -o name" ]; then
                 [ "${SECRET_EXISTS}" = yes ]
                 exit
@@ -275,14 +285,18 @@ def _run_actual_cf_tunnel_install(
             fi
             exit 0
         fi
+        if [ "$*" = "list -A --all -o json" ]; then
+            printf '[]\n'
+            exit
+        fi
         if [ "$*" = "-n cloudflare list --filter ^cloudflare-tunnel$ --output json" ]; then
             printf '[]\n'
         fi
-        if [ "${1:-}" = upgrade ]; then
+        if [ "${1:-}" = install ]; then
             cat >/dev/null
+            [ "${INSTALL_FAILS}" = no ] || exit 88
         fi
-        """
-    )
+        """)
     for command in ("kubectl", "helm"):
         path = bin_dir / command
         path.write_text(stub, encoding="utf-8")
@@ -298,6 +312,8 @@ def _run_actual_cf_tunnel_install(
             "HOME": str(tmp_path),
             "PATH": f"{bin_dir}{os.pathsep}{environment['PATH']}",
             "SECRET_EXISTS": "yes" if secret_exists else "no",
+            "EXISTING": "yes" if existing else "no",
+            "INSTALL_FAILS": "yes" if install_fails else "no",
         }
     )
     result = subprocess.run(
@@ -355,8 +371,8 @@ def test_deployment_patch_enforces_token_mode(deployment_patch_ops: list[dict]) 
     image_op = ops_by_path.get("/spec/template/spec/containers/0/image")
     assert image_op and image_op.get("op") in {"add", "replace"}
     assert image_op.get("value") == (
-        "cloudflare/cloudflared:2026.7.3@"
-        "sha256:e39ee8da81ad5e05d77f38d2f51c60ca51bf2a8450ac3abab50c17fdb91d91bf"
+        "cloudflare/cloudflared:2026.12.2@"
+        "sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4"
     )
 
     assert ops_by_path["/spec/template/spec/containers/0/livenessProbe"]["op"] == "remove"
@@ -389,7 +405,7 @@ def test_recipe_relies_on_rollout_status_not_helm_wait(cf_recipe_body: str) -> N
         "kubectl -n cloudflare rollout status deployment/cloudflare-tunnel --timeout=180s"
         in cf_recipe_body
     )
-    assert "helm upgrade --install cloudflare-tunnel" in cf_recipe_body
+    assert "helm install cloudflare-tunnel" in cf_recipe_body
     assert "--wait" not in cf_recipe_body
 
 
@@ -402,7 +418,9 @@ def test_failed_rollout_never_deletes_both_connectors(cf_recipe_body: str) -> No
     assert "exit 1" in cf_recipe_body
 
 
-def test_deployment_patch_does_not_reference_credentials_file(deployment_patch_ops: list[dict]) -> None:
+def test_deployment_patch_does_not_reference_credentials_file(
+    deployment_patch_ops: list[dict],
+) -> None:
     patch_text = json.dumps(deployment_patch_ops)
     assert "credentials.json" not in patch_text
     assert "creds" not in patch_text
@@ -456,7 +474,8 @@ def test_cf_tunnel_install_normalizes_named_env_arguments(cf_recipe_body: str) -
 
         combined_output = result.stdout + result.stderr
         assert re.search(
-            r"HELM:upgrade --install cloudflare-tunnel cloudflare/cloudflare-tunnel .* --values .*/config/cloudflare-tunnel/values.yaml",
+            r"HELM:install cloudflare-tunnel cloudflare/cloudflare-tunnel "
+            r".* --values .*/config/cloudflare-tunnel/values.yaml",
             result.stdout,
         )
         assert f"--set-string cloudflare.tunnelName=sugarkube-{normalized_env}" in combined_output
@@ -503,7 +522,7 @@ def test_existing_secret_is_preserved_without_token_input(tmp_path: Path) -> Non
     assert "get secret tunnel-token -o json" not in combined
     assert "get secret tunnel-token -o yaml" not in combined
     assert "HELM" not in result.stderr
-    assert "helm:upgrade --install cloudflare-tunnel" in calls
+    assert "helm:install cloudflare-tunnel" in calls
     assert calls.count("kubectl:-n cloudflare patch deployment cloudflare-tunnel") == 2
     assert "kubectl:-n cloudflare rollout status deployment/cloudflare-tunnel" in calls
     guidance_example = "token" + '="$CF_TUNNEL_TOKEN"'
@@ -532,11 +551,16 @@ def test_initial_install_requires_and_creates_secret_from_out_of_band_token() ->
 
     created = _run_cf_tunnel_install_recipe("staging", secret_exists=False)
     assert created.returncode == 0, created.stderr
-    assert "kubectl -n cloudflare create secret generic tunnel-token" in _extract_cf_recipe_body()
-    assert "KUBECTL:apply -f -" in created.stdout
+    assert "kubectl -n cloudflare create -f -" in _extract_cf_recipe_body()
+    assert "KUBECTL:-n cloudflare create -f -" in created.stdout
+    assert "synthetic-test-token" not in created.stdout + created.stderr
+    assert "--from-literal" not in created.stdout + created.stderr
+    assert "KUBECTL:apply -f -" not in created.stdout
 
 
-def test_cf_tunnel_install_flags_origin_cert_logs(cf_recipe_body: str, origin_cert_guidance_text: str) -> None:
+def test_cf_tunnel_install_flags_origin_cert_logs(
+    cf_recipe_body: str, origin_cert_guidance_text: str
+) -> None:
     assert "Cannot determine default origin certificate path" in cf_recipe_body
     assert "origin_cert_guidance" in cf_recipe_body
     assert 'config_src="cloudflare"' in origin_cert_guidance_text
@@ -549,7 +573,9 @@ def test_reset_and_debug_recipes_exist_and_reset_is_safe() -> None:
     debug_body = _extract_recipe_body("cf-tunnel-debug")
 
     assert "kubectl -n cloudflare delete deploy cloudflare-tunnel" in reset_body
-    assert "kubectl -n cloudflare delete pod -l app.kubernetes.io/name=cloudflare-tunnel" in reset_body
+    assert (
+        "kubectl -n cloudflare delete pod -l app.kubernetes.io/name=cloudflare-tunnel" in reset_body
+    )
     assert "helm -n cloudflare uninstall cloudflare-tunnel" in reset_body
 
     # Secret deletion must remain optional/commented.
@@ -561,7 +587,7 @@ def test_reset_and_debug_recipes_exist_and_reset_is_safe() -> None:
         "kubectl -n cloudflare get deploy,po -l app.kubernetes.io/name=cloudflare-tunnel"
         in debug_body
     )
-    assert "kubectl -n cloudflare logs \"$POD\" --tail=50" in debug_body
+    assert 'kubectl -n cloudflare logs "$POD" --tail=50' in debug_body
     assert "No ConfigMap created in token-only mode" in debug_body
 
 
@@ -571,3 +597,31 @@ def test_debug_recipe_surfaces_origin_cert_guidance(origin_cert_guidance_text: s
     assert "origin_cert_guidance" in debug_body
     assert "behaving like a locally-managed tunnel" in origin_cert_guidance_text
     assert 'config_src="cloudflare"' in origin_cert_guidance_text
+
+
+def test_existing_tunnel_installer_stops_before_any_mutation(tmp_path: Path) -> None:
+    result, calls = _run_actual_cf_tunnel_install(tmp_path, secret_exists=True, existing=True)
+    assert result.returncode != 0
+    assert "existing tunnel or ambiguous discovery" in result.stderr
+    actual = calls.splitlines()
+    assert len(actual) == 2
+    assert actual[0].startswith("kubectl:get deployment -A -o jsonpath=")
+    assert actual[1] == "helm:list -A --all -o json"
+
+
+def test_install_race_failure_never_patches_existing_deployment(tmp_path: Path) -> None:
+    result, calls = _run_actual_cf_tunnel_install(tmp_path, secret_exists=True, install_fails=True)
+    assert result.returncode != 0
+    assert "stop without patching" in result.stderr
+    assert "helm:install cloudflare-tunnel" in calls
+    assert "patch deployment" not in calls
+    assert "helm:uninstall" not in calls
+
+
+def test_nonstaging_initial_helm_uses_exact_index_without_transient_tag() -> None:
+    result = _run_cf_tunnel_install_recipe("prod")
+    assert result.returncode == 0
+    assert "HELM_STDIN:  tag: 2026.12.2@sha256:" in result.stdout
+    assert "2024.8.3" not in result.stdout and "2026.7.3" not in result.stdout
+    assert "HELM:install cloudflare-tunnel" in result.stdout
+    assert "HELM:upgrade" not in result.stdout

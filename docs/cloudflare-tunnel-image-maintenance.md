@@ -1,0 +1,131 @@
+# Guarded Cloudflare Tunnel image maintenance
+
+This is the image-only maintenance path for the existing token-mode
+`cloudflare/cloudflare-tunnel` Deployment. It does not qualify any deployment
+automatically. The owner performs each live operation in a separately approved
+window. Never run it in CI or invoke the legacy `cf-tunnel-install` to update a
+live tunnel. That installer now stops on an existing connector regardless of
+requested environment; its initial-install path remains available. The installer may reconcile chart values, update the token and
+recreate resources; its non-staging branch is not a production promotion path.
+
+## Security pin and scope
+
+Cloudflare's [October 20 certificate advisory](https://blog.cloudflare.com/emudhra-certificate-compromise/)
+requires cloudflared 2026.10.2 or later. The [official 2026.12.2 release](https://github.com/cloudflare/cloudflared/releases/tag/2026.12.2)
+is the reviewed candidate. Anonymous Docker registry manifest bytes and the
+registry digest header agreed on the index and the two Linux child images:
+
+| Architecture | SHA-256 digest |
+| --- | --- |
+| Index | `1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4` |
+| AMD64 | `dc11db6ef602e6817b15649c3273ed7f468119fbe90d2879bcac2d2b5b52cf8a` |
+| ARM64 | `e159df716ebed6bb27ebd57165c16744c034756bd1b28fff63390367bc9197a3` |
+
+The official chart 0.3.2 archive SHA-256 is
+`aeee41826367a6f082a5bf119ef357f54401611c52b641b94d279634d5aa0d27`.
+Its Deployment template combines the repository and tag; the reviewed
+Helm 3.19 offline render of the exact archive and current values emits the
+full tag-plus-index reference, preventing a transient mutable image at initial
+installation.
+
+Keep the existing chart, token reference, namespace, configuration, public
+routes, metrics, and ready replica count unchanged. No DNS, credentials,
+Flux, Helm reinstall, reset, or application deployment belongs in this change.
+The old WAN loss drill retains its historical pinned image and revision; do not
+reinterpret that drill as proof for the new version.
+
+## Owner prerequisites and staged execution
+
+Before planning, review the existing [production resilience audit](production-resilience-audit.md)
+and [DHCP recovery and backup requirements](ethernet-dhcp-recovery.md).
+Retain the independently qualified node identity/quorum, verified backups,
+network stability, and relevant recovery readiness evidence. For production,
+complete a fresh read-only production audit; do not infer parity from staging.
+The reviewed prerequisite receipt is stored privately. Provide its SHA-256
+as an explicit owner attestation, not an automated proof of backup integrity.
+Separately inventory the tunnel's actual approved dashboard hostnames and pass
+the complete comma-separated list in `--approved-hosts`. Staging includes the
+five existing apps and the public v3.3 preview at
+`v3-3-staging.democratized.space`. The preview uses the verified health, config,
+and play routes, not an assumed live probe. If the inventory differs, stop for
+a reviewed update. This CLI has no Cloudflare credential or dashboard access.
+Production remains blocked if any existing rollout prerequisites are unmet.
+
+Run the script on an authorized operator host with an explicit kubeconfig and
+its matching current context. Start with staging. These examples are an
+interface description, not approval to execute on a live cluster:
+
+```bash
+python3 scripts/cloudflare_tunnel_image_upgrade.py plan \
+  --env staging --kubeconfig "$STAGING_KUBECONFIG" \
+  --prerequisite-sha256 "$REVIEWED_PREREQUISITE_SHA256" \
+  --approved-hosts "$OWNER_CONFIRMED_HOSTS" --plan "$PRIVATE_PLAN"
+```
+
+The plan is read-only with respect to the cluster. It records a sanitized
+snapshot, checks exact Helm release ownership and chart revision, expected
+three ARM64 nodes, two current Ready pods on separate nodes with exact image IDs,
+the existing zero-unavailable / one-surge strategy, readiness-only probes,
+a disruption budget, metrics discovery, fresh per-pod edge connections,
+inactive alert rules and approved application health endpoints. It requires a
+third Ready schedulable node with a free pod slot and no blocking taints, and
+rejects nonzero resource requests or additional scheduling constraints rather
+than assuming scheduler fit. This is not a scheduler simulation or an absolute
+guarantee of admission. If production lacks any prerequisite, stop; do not
+change its strategy or monitoring in this upgrade.
+
+Review the private plan and its printed SHA-256. Apply only with a new explicit
+owner approval of that exact checksum and a bounded maintenance window:
+
+```bash
+python3 scripts/cloudflare_tunnel_image_upgrade.py apply \
+  --env staging --kubeconfig "$STAGING_KUBECONFIG" \
+  --prerequisite-sha256 "$REVIEWED_PREREQUISITE_SHA256" \
+  --approved-hosts "$OWNER_CONFIRMED_HOSTS" --plan "$PRIVATE_PLAN" \
+  --confirm "$APPROVED_PLAN_SHA256" --window-end "$APPROVED_END_UTC"
+```
+
+The plan binds its canonical local path and a stable operation ID to its checksum.
+The attempt registry under `~/.local/state/sugarkube/cloudflare-image-attempts`
+is owner-private and keyed by exact deployment/release/target identity, so a copied
+or regenerated plan cannot silently retry the same operation on that operator
+host. This is not a shared lock across hosts; an uncertain attempt on another host
+requires explicit reconciliation of its private receipts before any further action.
+Do not move or
+delete the attempt records. An uncertain attempt requires owner diagnosis.
+The plan expires after ten minutes. The apply rechecks the snapshot and
+requires at least six minutes and no more than an hour remaining. An exclusive
+private attempt receipt is written before a single conditional Deployment image
+patch. Its UID, resource version, container name and old image must match.
+There is no automatic retry, second patch, mutation to fix scheduling, or
+automatic rollback. A stop after submission does not cancel the controller's
+rollout: inspect read-only state before considering a new approved operation.
+Private observation records retain each successful sampled pod/edge/route check.
+The completion receipt includes a fresh image/replica, release, edge and route
+check. Polling cannot prove every controller transition was observed; the existing
+zero-unavailable/one-surge strategy controls rollout ordering. There is no
+cross-resource atomicity guarantee for node, route, metrics, or disruption-budget
+state; any observed drift stops the helper. Observe public routes throughout the maintenance window. Test real
+application behavior and long-lived connection recovery separately after the
+change. Cloudflare [documents](https://developers.cloudflare.com/tunnel/guides/update-cloudflared/)
+that stopping an old replica can disconnect existing long-lived HTTP,
+WebSocket and TCP sessions. Do not promise uninterrupted streams.
+
+After the staging receipt and app checks are accepted, separately approve a
+production plan and window with its production kubeconfig and receipts.
+The same interface accepts `--env prod`; it never alters production strategy
+to satisfy a preflight. Do not combine it with the DSPACE production cutover.
+
+## Emergency rollback
+
+The previous image versions predate the security fix. Rollback is not a
+normal maintenance action and must be separately approved, time-bound, and
+followed by corrective action. If the forward deployment is settled but the
+new version causes a regression, generate a new plan with
+`--rollback-from "$FORWARD_PLAN" --emergency-rollback`. The original attempt
+receipt must match; the existing release and image-independent template must
+be unchanged. The rollback pins the exact old verified manifest rather than
+an old mutable tag. Apply the newly approved plan with
+`--emergency-rollback` and its own checksum and window. All same HA and
+freshness conditions apply. Partial or uncertain rollouts require separate
+owner diagnosis; never force a rollback or reinstall.

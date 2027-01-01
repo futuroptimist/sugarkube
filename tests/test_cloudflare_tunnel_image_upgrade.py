@@ -1,0 +1,632 @@
+"""Offline guards for the owner-approved, conditional image-only change."""
+
+import datetime as dt
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location(
+    "upgrade", ROOT / "scripts/cloudflare_tunnel_image_upgrade.py"
+)
+upgrade = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(upgrade)
+
+
+def deployment():
+    return {
+        "metadata": {
+            "name": upgrade.NAME,
+            "namespace": upgrade.NS,
+            "uid": "fixture-uid",
+            "resourceVersion": "4",
+            "generation": 3,
+            "labels": {"app.kubernetes.io/managed-by": "Helm"},
+            "annotations": {
+                "meta.helm.sh/release-name": upgrade.NAME,
+                "meta.helm.sh/release-namespace": upgrade.NS,
+            },
+        },
+        "spec": {
+            "replicas": 2,
+            "strategy": {
+                "type": "RollingUpdate",
+                "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1},
+            },
+            "selector": {"matchLabels": upgrade.LABELS},
+            "template": {
+                "metadata": {"labels": upgrade.LABELS},
+                "spec": {
+                    "affinity": {
+                        "podAntiAffinity": {
+                            "requiredDuringSchedulingIgnoredDuringExecution": [
+                                {
+                                    "topologyKey": "kubernetes.io/hostname",
+                                    "labelSelector": {"matchLabels": upgrade.LABELS},
+                                }
+                            ]
+                        }
+                    },
+                    "containers": [
+                        {
+                            "name": "cloudflared",
+                            "image": upgrade.OLD["staging"][0],
+                            "command": [
+                                "cloudflared",
+                                "tunnel",
+                                "--no-autoupdate",
+                                "--metrics",
+                                "0.0.0.0:2000",
+                                "run",
+                            ],
+                            "readinessProbe": {"httpGet": {"path": "/ready", "port": 2000}},
+                            "env": [
+                                {
+                                    "name": "TUNNEL_TOKEN",
+                                    "valueFrom": {
+                                        "secretKeyRef": {"name": "tunnel-token", "key": "token"}
+                                    },
+                                }
+                            ],
+                        }
+                    ],
+                },
+            },
+        },
+        "status": {
+            "observedGeneration": 3,
+            "replicas": 2,
+            "updatedReplicas": 2,
+            "readyReplicas": 2,
+            "availableReplicas": 2,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d["spec"].update(replicas=1),
+        lambda d: d["metadata"].pop("resourceVersion"),
+        lambda d: d["metadata"].update(resourceVersion=""),
+        lambda d: d["spec"]["strategy"]["rollingUpdate"].update(maxUnavailable=1),
+        lambda d: d["spec"]["strategy"]["rollingUpdate"].update(maxSurge=0),
+        lambda d: d["spec"]["template"]["spec"].update(affinity={}),
+        lambda d: d["spec"]["template"]["spec"].update(nodeSelector={"custom": "value"}),
+        lambda d: d["spec"]["template"]["spec"]["containers"][0].update(livenessProbe={"x": 1}),
+        lambda d: d["spec"]["template"]["spec"]["containers"][0].update(
+            env=[{"name": "TUNNEL_TOKEN", "value": "fixture-only"}]
+        ),
+        lambda d: d["spec"]["template"]["spec"]["containers"][0].update(
+            resources={"requests": {"cpu": "10m"}}
+        ),
+        lambda d: d["metadata"]["annotations"].update({"meta.helm.sh/release-name": "other"}),
+        lambda d: d["spec"]["template"]["spec"]["containers"][0].update(image="untrusted:latest"),
+    ],
+)
+def test_drift_fails_closed(mutate):
+    value = deployment()
+    mutate(value)
+    with pytest.raises(upgrade.Stop):
+        upgrade.deployment_guard(value, (upgrade.OLD["staging"][0],))
+
+
+def test_atomic_patch_has_exact_four_tests_and_one_replacement():
+    value = deployment()
+    before = upgrade.deployment_guard(value, (upgrade.OLD["staging"][0],))
+    ops = upgrade.patch_operations(before, upgrade.PIN)
+    assert [op["op"] for op in ops] == ["test"] * 4 + ["replace"]
+    assert ops[0]["value"] == "fixture-uid"
+    assert ops[1]["value"] == "4"
+    assert ops[-2]["value"] == upgrade.OLD["staging"][0]
+    assert ops[-1] == {
+        "op": "replace",
+        "path": "/spec/template/spec/containers/0/image",
+        "value": upgrade.PIN,
+    }
+    value["spec"]["template"]["spec"]["containers"][0]["image"] = upgrade.PIN
+    after = upgrade.deployment_guard(value, (upgrade.PIN,))
+    assert after["templateHash"] == before["templateHash"]
+    assert upgrade.settled(value)
+    value["metadata"]["generation"] += 1
+    assert not upgrade.settled(value)
+
+
+def test_window_and_plan_checksum():
+    current = dt.datetime(2026, 12, 31, 22, 0, tzinfo=dt.timezone.utc)
+    plan = {"captured": current.isoformat()}
+    checksum = upgrade.digest(plan)
+    deadline = (current + dt.timedelta(minutes=10)).isoformat()
+    upgrade.owner_window(plan, checksum, deadline, current)
+    for proposed, end, timestamp in [
+        ("wrong", deadline, current),
+        (checksum, (current + dt.timedelta(minutes=5)).isoformat(), current),
+        (checksum, (current + dt.timedelta(hours=2)).isoformat(), current),
+        (
+            checksum,
+            (current + dt.timedelta(hours=1)).isoformat(),
+            current + dt.timedelta(minutes=11),
+        ),
+    ]:
+        with pytest.raises(upgrade.Stop):
+            upgrade.owner_window(plan, proposed, end, timestamp)
+
+
+def test_exclusive_private_receipt(tmp_path):
+    marker = tmp_path / "attempt"
+    upgrade.write_new(marker, {"status": "ATTEMPT_ONLY"})
+    assert marker.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(FileExistsError):
+        upgrade.write_new(marker, {"status": "RETRY"})
+    assert json.loads(marker.read_text()) == {"status": "ATTEMPT_ONLY"}
+
+
+def test_existing_installer_never_patches_legacy_version():
+    source = (ROOT / "justfile").read_text()
+    recipe = source[source.index("cf-tunnel-install env=") : source.index("cf-tunnel-verify env=")]
+    assert "2024.8.3" not in recipe and "2026.7.3" not in recipe
+    assert recipe.count(upgrade.PIN) == 2
+    assert upgrade.PIN.split(":2026.12.2")[1].split("@")[1] in recipe
+    assert "helm upgrade --install" not in recipe and "helm uninstall" not in recipe
+    # The historical drill is NOT another current pin to bump.
+    assert (
+        upgrade.OLD["staging"][0]
+        in (ROOT / "scripts/cloudflare_wan_dependency_loss_drill.sh").read_text()
+    )
+
+
+def test_no_live_mutation_on_failed_plan_or_repeated_attempt(monkeypatch, tmp_path):
+    monkeypatch.setattr(upgrade, "attempt_directory", lambda: tmp_path)
+    """Exercise the actual CLI entry logic with a synthetic, command-free cluster."""
+    plan_path = tmp_path / "plan.json"
+    prerequisite = "1" * 64
+    before = {
+        "deployment": upgrade.deployment_guard(deployment(), (upgrade.OLD["staging"][0],)),
+        "release": {"revision": "2", "chart": "cloudflare-tunnel-0.3.2"},
+    }
+    config = tmp_path / "fixture-config"
+    config.touch()
+
+    class FakeCluster:
+        context = "sugar-staging"
+        attempts = 0
+        drift = False
+
+        def __init__(self, env, config):
+            assert env == "staging"
+            self.config = str(config)
+
+        def snapshot(self, allowed, image_id):
+            result = json.loads(json.dumps(before))
+            if self.drift:
+                result["deployment"]["resourceVersion"] = "5"
+            return result
+
+        def patch(self, operations):
+            type(self).attempts += 1
+            raise upgrade.Stop("synthetic ambiguous result")
+
+    monkeypatch.setattr(upgrade, "Cluster", FakeCluster)
+    base = [
+        "--env",
+        "staging",
+        "--kubeconfig",
+        str(config),
+        "--plan",
+        str(plan_path),
+        "--prerequisite-sha256",
+        prerequisite,
+        "--approved-hosts",
+        ",".join(upgrade.HOSTS["staging"]),
+    ]
+    monkeypatch.setattr("sys.argv", ["upgrade", "plan", *base])
+    upgrade.main()
+    assert FakeCluster.attempts == 0
+    plan = json.loads(plan_path.read_text())
+    deadline = (upgrade.now() + dt.timedelta(minutes=15)).isoformat()
+    apply = ["upgrade", "apply", *base, "--confirm", upgrade.digest(plan), "--window-end", deadline]
+    monkeypatch.setattr("sys.argv", apply)
+    FakeCluster.drift = True
+    with pytest.raises(upgrade.Stop, match="stale"):
+        upgrade.main()
+    assert FakeCluster.attempts == 0
+    FakeCluster.drift = False
+    with pytest.raises(upgrade.Stop, match="ambiguous"):
+        upgrade.main()
+    assert FakeCluster.attempts == 1
+    with pytest.raises(FileExistsError):
+        upgrade.main()
+    assert FakeCluster.attempts == 1
+    copied = tmp_path / "copied-plan.json"
+    copied.write_bytes(plan_path.read_bytes())
+    renamed = [str(copied) if x == str(plan_path) else x for x in apply]
+    monkeypatch.setattr("sys.argv", renamed)
+    with pytest.raises(upgrade.Stop, match="plan identity"):
+        upgrade.main()
+    # Replanning the same unchanged operation cannot bypass the global attempt ID.
+    new_base = [str(copied) if x == str(plan_path) else x for x in base]
+    regenerated = tmp_path / "regenerated.json"
+    new_base = [str(regenerated) if x == str(copied) else x for x in new_base]
+    monkeypatch.setattr("sys.argv", ["upgrade", "plan", *new_base])
+    upgrade.main()
+    new_plan = json.loads(regenerated.read_text())
+    assert new_plan["operationID"] == plan["operationID"]
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "upgrade",
+            "apply",
+            *new_base,
+            "--confirm",
+            upgrade.digest(new_plan),
+            "--window-end",
+            deadline,
+        ],
+    )
+    with pytest.raises(FileExistsError):
+        upgrade.main()
+    assert FakeCluster.attempts == 1
+
+
+@pytest.mark.parametrize("case", ["good", "node", "taint", "capacity", "pdb", "image", "pending"])
+def test_snapshot_qualification_is_fail_closed(monkeypatch, tmp_path, case):
+    config = tmp_path / "config"
+    config.touch()
+    c = upgrade.Cluster("staging", config)
+    dep = deployment()
+    nodes = [
+        {
+            "metadata": {
+                "name": f"sugarkube{i}",
+                "uid": f"node-{i}",
+                "labels": {
+                    "sugarkube.cluster": "sugar",
+                    "sugarkube.env": "staging",
+                    "kubernetes.io/arch": "arm64",
+                    "kubernetes.io/hostname": f"sugarkube{i}",
+                },
+            },
+            "spec": {},
+            "status": {
+                "allocatable": {"pods": "20"},
+                "conditions": [{"type": "Ready", "status": "True"}],
+            },
+        }
+        for i in range(3, 6)
+    ]
+    owners = [
+        {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "name": upgrade.NAME,
+            "uid": dep["metadata"]["uid"],
+            "controller": True,
+            "blockOwnerDeletion": True,
+        }
+    ]
+    rs = {"metadata": {"uid": "rs-uid", "ownerReferences": owners}}
+    pods = [
+        {
+            "metadata": {
+                "name": f"cloudflare-{i}",
+                "uid": f"pod-{i}",
+                "ownerReferences": [{"uid": "rs-uid", "controller": True}],
+            },
+            "spec": {
+                "nodeName": f"sugarkube{i}",
+                "containers": [{"image": upgrade.OLD["staging"][0]}],
+            },
+            "status": {
+                "phase": "Running",
+                "conditions": [{"type": "Ready", "status": "True"}],
+                "containerStatuses": [{"ready": True, "imageID": upgrade.OLD["staging"][1]}],
+            },
+        }
+        for i in (3, 4)
+    ]
+    pdb = {
+        "metadata": {"generation": 1},
+        "spec": {"minAvailable": 1, "selector": {"matchLabels": upgrade.LABELS}},
+        "status": {
+            "currentHealthy": 2,
+            "expectedPods": 2,
+            "desiredHealthy": 1,
+            "observedGeneration": 1,
+            "disruptionsAllowed": 1,
+        },
+    }
+    svc = {
+        "spec": {
+            "type": "ClusterIP",
+            "selector": upgrade.LABELS,
+            "ports": [{"name": "metrics", "port": 2000, "protocol": "TCP", "targetPort": 2000}],
+        }
+    }
+    monitor = {
+        "metadata": {"labels": {"release": "kube-prometheus-stack"}},
+        "spec": {
+            "selector": {"matchLabels": upgrade.LABELS},
+            "namespaceSelector": {"matchNames": [upgrade.NS]},
+            "endpoints": [
+                {"port": "metrics", "path": "/metrics", "interval": "30s", "scrapeTimeout": "10s"}
+            ],
+        },
+    }
+    release = {
+        "name": upgrade.NAME,
+        "namespace": upgrade.NS,
+        "revision": "2",
+        "status": "deployed",
+        "chart": "cloudflare-tunnel-0.3.2",
+    }
+    history = [{"revision": 2, "status": "deployed", "chart": release["chart"]}]
+    if case == "node":
+        nodes[2]["metadata"]["labels"]["sugarkube.env"] = "prod"
+    if case == "taint":
+        nodes[2]["spec"]["taints"] = [{"effect": "NoSchedule"}]
+    if case == "capacity":
+        nodes[2]["status"]["allocatable"]["pods"] = "0"
+    if case == "pdb":
+        pdb["status"]["currentHealthy"] = 1
+    if case == "image":
+        pods[0]["status"]["containerStatuses"][0]["imageID"] = "sha256:" + "0" * 64
+    if case == "pending":
+        history.append({"revision": 3, "status": "pending-upgrade", "chart": release["chart"]})
+    objects = {
+        "nodes": {"items": nodes},
+        "deployment": {"items": [dep]},
+        "pods": {"items": pods},
+        "rs": {"items": [rs]},
+        "pdb": pdb,
+        "service": svc,
+        "servicemonitor": monitor,
+    }
+    monkeypatch.setattr(upgrade, "command", lambda argv: "sugar-staging")
+    monkeypatch.setattr(c, "get", lambda *args: objects[args[0]])
+    monkeypatch.setattr(c, "helm", lambda *args: [release] if args[0] == "list" else history)
+    monkeypatch.setattr(c, "kube", lambda *args: "fixture-pod")
+    monkeypatch.setattr(c, "edge", lambda pods: None)
+    monkeypatch.setattr(c, "endpoints", lambda: upgrade.HOSTS["staging"])
+    if case == "good":
+        state = c.snapshot((upgrade.OLD["staging"][0],), upgrade.OLD["staging"][1])
+        assert state["surgeNode"] == "sugarkube5"
+        assert len(state["pods"]) == 2
+    else:
+        with pytest.raises(upgrade.Stop):
+            c.snapshot((upgrade.OLD["staging"][0],), upgrade.OLD["staging"][1])
+
+
+def test_rollback_requires_second_explicit_emergency_approval(monkeypatch, tmp_path):
+    monkeypatch.setattr(upgrade, "attempt_directory", lambda: tmp_path)
+    previous = upgrade.deployment_guard(deployment(), (upgrade.OLD["staging"][0],))
+    plan = {
+        "env": "staging",
+        "target": upgrade.PIN,
+        "before": {
+            "deployment": previous,
+            "release": {"revision": "2", "chart": "cloudflare-tunnel-0.3.2"},
+        },
+    }
+    plan["operationID"] = upgrade.operation_id(plan["env"], plan["before"], plan["target"])
+    forward = tmp_path / "forward-plan"
+    forward.write_text(json.dumps(plan))
+    upgrade.attempt_path(plan).write_text(json.dumps({"planHash": upgrade.digest(plan)}))
+    rollback = tmp_path / "rollback-plan"
+    config = tmp_path / "config"
+    config.touch()
+    new_dep = deployment()
+    new_dep["spec"]["template"]["spec"]["containers"][0]["image"] = upgrade.PIN
+    state = {
+        "deployment": upgrade.deployment_guard(new_dep, (upgrade.PIN,)),
+        "release": plan["before"]["release"],
+    }
+
+    class FakeCluster:
+        context = "sugar-staging"
+        attempts = []
+
+        def __init__(self, env, config):
+            self.config = str(config)
+
+        def snapshot(self, allowed, image_id):
+            assert allowed == (upgrade.PIN,)
+            assert image_id == upgrade.NEW_ARM
+            return state
+
+        def patch(self, operations):
+            self.attempts.append(operations)
+            raise upgrade.Stop("synthetic rollback attempt")
+
+    monkeypatch.setattr(upgrade, "Cluster", FakeCluster)
+    base = [
+        "--env",
+        "staging",
+        "--kubeconfig",
+        str(config),
+        "--plan",
+        str(rollback),
+        "--prerequisite-sha256",
+        "a" * 64,
+        "--approved-hosts",
+        ",".join(upgrade.HOSTS["staging"]),
+    ]
+    proposed = ["upgrade", "plan", *base, "--rollback-from", str(forward)]
+    monkeypatch.setattr("sys.argv", proposed)
+    with pytest.raises(upgrade.Stop, match="emergency plan"):
+        upgrade.main()
+    monkeypatch.setattr("sys.argv", proposed + ["--emergency-rollback"])
+    upgrade.main()
+    rollback_plan = json.loads(rollback.read_text())
+    assert rollback_plan["target"] == upgrade.OLD["staging"][0]
+    assert rollback_plan["targetARM"] == upgrade.OLD["staging"][1]
+    assert FakeCluster.attempts == []
+    apply = [
+        "upgrade",
+        "apply",
+        *base,
+        "--confirm",
+        upgrade.digest(rollback_plan),
+        "--window-end",
+        (upgrade.now() + dt.timedelta(minutes=15)).isoformat(),
+    ]
+    monkeypatch.setattr("sys.argv", apply)
+    with pytest.raises(upgrade.Stop, match="explicit emergency confirmation"):
+        upgrade.main()
+    assert FakeCluster.attempts == []
+    monkeypatch.setattr("sys.argv", apply + ["--emergency-rollback"])
+    with pytest.raises(upgrade.Stop, match="synthetic rollback attempt"):
+        upgrade.main()
+    assert len(FakeCluster.attempts) == 1
+    assert FakeCluster.attempts[0][-1]["value"] == upgrade.OLD["staging"][0]
+
+
+@pytest.mark.parametrize("case", ["good", "inf", "nonunit", "fraction", "stale", "rule_age"])
+def test_real_prometheus_paths_and_exact_fresh_values(monkeypatch, tmp_path, case):
+    import urllib.parse
+
+    config = tmp_path / "config"
+    config.touch()
+    c = upgrade.Cluster("staging", config)
+    timestamp = upgrade.now().timestamp()
+    names = ("pod-a", "pod-b")
+    calls = []
+
+    def kube(*args):
+        assert args[:2] == ("get", "--raw")
+        path = args[2]
+        calls.append(path)
+        prefix = upgrade.METRICS + "/api/v1/"
+        assert path.startswith(prefix)
+        assert "/api/v1/api/v1/" not in path
+        if path.endswith("rules?type=alert"):
+            evaluation = upgrade.now() - dt.timedelta(seconds=120 if case == "rule_age" else 5)
+            return json.dumps(
+                {
+                    "status": "success",
+                    "data": {
+                        "groups": [
+                            {
+                                "rules": [
+                                    {
+                                        "name": name,
+                                        "health": "ok",
+                                        "state": "inactive",
+                                        "lastEvaluation": evaluation.isoformat(),
+                                    }
+                                    for name in upgrade.RULES
+                                ]
+                            }
+                        ]
+                    },
+                }
+            )
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)["query"][0]
+        assert path.startswith(prefix + "query?")
+        if query.startswith("timestamp("):
+            value = timestamp - (120 if case == "stale" else 5)
+        elif query.startswith("up{"):
+            value = "Inf" if case == "inf" else "2" if case == "nonunit" else "1"
+        else:
+            value = "4.5" if case == "fraction" else "4"
+        return json.dumps(
+            {
+                "status": "success",
+                "data": {
+                    "result": [
+                        {"metric": {"pod": name}, "value": [timestamp, value]} for name in names
+                    ]
+                },
+            }
+        )
+
+    monkeypatch.setattr(c, "kube", kube)
+    if case == "good":
+        c.edge([{"name": name} for name in names])
+        assert len(calls) == 5
+    else:
+        with pytest.raises(upgrade.Stop):
+            c.edge([{"name": name} for name in names])
+
+
+def test_owner_host_inventory_includes_actual_public_preview():
+    inventory = ",".join(upgrade.HOSTS["staging"])
+    assert len(upgrade.approved_host_inventory("staging", inventory)) == 6
+    with pytest.raises(upgrade.Stop):
+        upgrade.approved_host_inventory("staging", ",".join(upgrade.HOSTS["staging"][:-1]))
+    with pytest.raises(upgrade.Stop):
+        upgrade.approved_host_inventory("prod", inventory)
+
+
+def test_attempt_identity_ignores_status_resource_version_but_binds_generation():
+    before = {
+        "deployment": upgrade.deployment_guard(deployment(), (upgrade.OLD["staging"][0],)),
+        "release": {"revision": "2", "chart": "cloudflare-tunnel-0.3.2"},
+    }
+    operation = upgrade.operation_id("staging", before, upgrade.PIN)
+    before["deployment"]["resourceVersion"] = "new-status-version"
+    assert upgrade.operation_id("staging", before, upgrade.PIN) == operation
+    before["deployment"]["generation"] += 1
+    assert upgrade.operation_id("staging", before, upgrade.PIN) != operation
+
+
+@pytest.mark.parametrize(
+    "case", ["good", "uid", "generation", "node", "release", "template", "late"]
+)
+def test_final_receipt_requires_same_deployment_and_approved_window(case):
+    before = {
+        "deployment": upgrade.deployment_guard(deployment(), (upgrade.OLD["staging"][0],)),
+        "release": {"revision": "2"},
+        "nodeUIDs": [["sugarkube3", "node-uid"]],
+    }
+    after = json.loads(json.dumps(before))
+    after["deployment"]["generation"] += 1
+    current = upgrade.now()
+    deadline = current + dt.timedelta(seconds=10)
+    if case == "uid":
+        after["deployment"]["uid"] = "replacement"
+    if case == "generation":
+        after["deployment"]["generation"] += 1
+    if case == "node":
+        after["nodeUIDs"][0][1] = "replacement"
+    if case == "release":
+        after["release"]["revision"] = "3"
+    if case == "template":
+        after["deployment"]["templateHash"] = "replacement"
+    if case == "late":
+        current = deadline
+    if case == "good":
+        upgrade.final_receipt_guard(before, after, deadline, current)
+    else:
+        with pytest.raises(upgrade.Stop):
+            upgrade.final_receipt_guard(before, after, deadline, current)
+
+
+@pytest.mark.parametrize(
+    "case", ["good", "missing", "stale", "unhealthy", "inf", "duplicate", "bad_age"]
+)
+def test_rolling_metrics_never_mask_fresh_unhealthy_connector(case):
+    timestamp = upgrade.now().timestamp()
+    names = {"a", "b"}
+    rows = [{"metric": {"pod": p}, "value": [timestamp, "1"]} for p in sorted(names)]
+    ages = [{"metric": {"pod": p}, "value": [timestamp, timestamp - 5]} for p in sorted(names)]
+    if case == "missing":
+        rows.pop()
+    if case == "stale":
+        ages[1]["value"][1] = timestamp - 120
+    if case == "unhealthy":
+        rows[1]["value"][1] = "0"
+    if case == "inf":
+        rows[1]["value"][1] = "+Inf"
+    if case == "duplicate":
+        rows.append(rows[1].copy())
+    if case == "bad_age":
+        ages[1]["value"][1] = "+Inf"
+    if case == "good":
+        assert upgrade.watch_healthy(rows, ages, names, 1, timestamp) == names
+    elif case in ("missing", "stale"):
+        assert upgrade.watch_healthy(rows, ages, names, 1, timestamp) == {"a"}
+    else:
+        with pytest.raises(upgrade.Stop):
+            upgrade.watch_healthy(rows, ages, names, 1, timestamp)
