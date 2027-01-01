@@ -115,6 +115,39 @@ def test_only_selected_overlay_is_submitted(harness, selection, expected):
         ]
 
 
+@pytest.mark.parametrize("secret_exists", [True, False])
+def test_secret_apply_is_distinct_from_sync_and_preserves_existing_secret(harness, secret_exists):
+    repo, run = harness
+    proc, state = run(bootstrap("staging"), secret_exists=secret_exists)
+    assert proc.returncode == 0, proc.stderr
+    docs = list(yaml.safe_load_all((repo / "flux/gotk-sync.yaml").read_text()))
+    docs[1]["spec"]["path"] = "./clusters/staging"
+    assert state["submitted"] == docs
+    assert state["path"] == "./clusters/staging"
+    calls = state["calls"]
+    secret_writes = [c for c in calls if c[:4] == ["kubectl", "create", "secret", "generic"]]
+    assert len(reconciliations(state)) == 2
+    if secret_exists:
+        assert not secret_writes
+        assert ["kubectl", "apply", "-f", "-"] not in calls
+        assert "secret_applied" not in state
+    else:
+        assert state["secret_created_dry_run"]
+        assert state["secret_exists"]
+        assert state["secret_applied"] == {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": {"name": "sops-age", "namespace": "flux-system"},
+        }
+        assert len(secret_writes) == 1
+        apply_index = calls.index(["kubectl", "apply", "-f", "-"])
+        sync_index = calls.index(
+            ["kubectl", "apply", "-f", "-", "--server-side", "--force-conflicts"]
+        )
+        assert sync_index < calls.index(secret_writes[0]) < apply_index
+        assert apply_index < calls.index(reconciliations(state)[0])
+
+
 @pytest.mark.parametrize("args", [(), ("unknown",), ("staging", "prod")])
 def test_invalid_selection_never_calls_api(harness, args):
     _, run = harness
@@ -229,8 +262,34 @@ def test_just_platform_apply_refuses_legacy_kustomization(harness, ensure_just_a
     assert all(call[0] == "kubectl" and "get" in call for call in state["calls"])
 
 
-def test_just_bootstrap_forwards_selected_environment(harness, ensure_just_available):
+@pytest.mark.parametrize("recipe", ["flux-bootstrap", "platform-bootstrap"])
+@pytest.mark.parametrize("args", [[], ["env="]])
+def test_just_bootstrap_requires_explicit_environment_before_api(
+    ensure_just_available, harness, recipe, args
+):
     _, run = harness
-    proc, state = run([str(ensure_just_available), "flux-bootstrap", "env=staging"])
+    proc, state = run([str(ensure_just_available), recipe, *args])
+    assert proc.returncode != 0
+    assert "env must not be empty" in proc.stderr
+    assert not state["calls"]
+
+
+@pytest.mark.parametrize("recipe", ["flux-bootstrap", "platform-bootstrap"])
+@pytest.mark.parametrize(
+    "selection,expected",
+    [
+        ("dev", "dev"),
+        ("staging", "staging"),
+        ("prod", "prod"),
+        ("int", "staging"),
+        ("env=staging", "staging"),
+    ],
+)
+def test_just_bootstrap_forwards_selected_environment(
+    ensure_just_available, harness, recipe, selection, expected
+):
+    _, run = harness
+    proc, state = run([str(ensure_just_available), recipe, f"env={selection}"])
     assert proc.returncode == 0, proc.stderr
-    assert state["path"] == "./clusters/staging"
+    assert state["path"] == f"./clusters/{expected}"
+    assert state["submitted"][1]["spec"]["path"] == f"./clusters/{expected}"

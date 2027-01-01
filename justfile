@@ -3597,7 +3597,7 @@ support-bundle:
     "{{ support_bundle_cmd }}" "{{ support_bundle_host }}" {{ support_bundle_args }}
 
 # Bootstrap Flux controllers and sync manifests for an environment
-flux-bootstrap env='dev':
+flux-bootstrap env='':
     #!/usr/bin/env bash
     set -Eeuo pipefail
 
@@ -3677,7 +3677,7 @@ seal-secrets env='dev':
     "{{ scripts_dir }}/seal-secrets.sh" "${env_name}"
 
 # Backwards-compatible alias that calls flux-bootstrap
-platform-bootstrap env='dev':
+platform-bootstrap env='':
     #!/usr/bin/env bash
     set -Eeuo pipefail
 

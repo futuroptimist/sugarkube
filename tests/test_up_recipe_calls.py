@@ -180,10 +180,10 @@ def test_env_recipes_quote_and_normalize_named_arguments():
         "kubeconfig-env env='dev':",
         cloudflare_tunnel_recipe,
         "dspace-debug-logs-env env='staging' namespace='dspace':",
-        "flux-bootstrap env='dev':",
+        "flux-bootstrap env='':",
         "platform-apply env='dev':",
         "seal-secrets env='dev':",
-        "platform-bootstrap env='dev':",
+        "platform-bootstrap env='':",
     ]
     for header in normalizing_recipes:
         body = _extract_recipe(lines, header)

@@ -86,6 +86,36 @@ PY
   verify_state "./clusters/staging"
 }
 
+@test "bootstrap preserves an existing secret and distinguishes missing-secret apply from sync" {
+  for exists in true false; do
+    set_state '{"calls":[],"crd":false,"path":null,"secret_exists":'"$exists"'}'
+    run bootstrap staging
+    [ "$status" -eq 0 ]
+    verify_state "./clusters/staging"
+    python3 - "$exists" <<'PYTEST'
+import json
+import os
+import sys
+
+with open(os.environ["BOOTSTRAP_TEST_STATE"]) as stream:
+    state = json.load(stream)
+if sys.argv[1] == "true":
+    assert "secret_applied" not in state
+    assert ["kubectl", "apply", "-f", "-"] not in state["calls"]
+else:
+    assert state["secret_created_dry_run"] is True
+    assert state["secret_exists"] is True
+    assert state["secret_applied"] == {
+        "apiVersion": "v1", "kind": "Secret",
+        "metadata": {"name": "sops-age", "namespace": "flux-system"},
+    }
+    assert state["calls"].index(
+        ["kubectl", "apply", "-f", "-", "--server-side", "--force-conflicts"]
+    ) < state["calls"].index(["kubectl", "apply", "-f", "-"])
+PYTEST
+  done
+}
+
 @test "bootstrap rejects missing unknown extra and missing overlay before API" {
   set_state '{"calls":[],"crd":false,"path":null}'
   run bootstrap

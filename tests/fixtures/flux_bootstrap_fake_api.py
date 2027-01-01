@@ -12,7 +12,8 @@ state_path = Path(os.environ["BOOTSTRAP_TEST_STATE"])
 state = json.loads(state_path.read_text())
 tool = sys.argv[1]
 args = sys.argv[2:]
-state["calls"].append([tool, *args])
+call = [tool, *args]
+state["calls"].append(call)
 
 
 def save():
@@ -51,6 +52,33 @@ elif tool == "kubectl":
             print("platform\t" + state["path"], end="")
         else:
             print(state["path"], end="")
+    elif args == ["get", "secret", "-n", "flux-system", "sops-age"]:
+        if not state.get("secret_exists", True):
+            fail()
+    elif args[:4] == ["create", "secret", "generic", "sops-age"]:
+        if args != [
+            "create",
+            "secret",
+            "generic",
+            "sops-age",
+            "--namespace",
+            "flux-system",
+            "--from-literal=age.agekey=AGE-SECRET-KEY-PLACEHOLDER",
+            "--dry-run=client",
+            "-o",
+            "yaml",
+        ]:
+            fail()
+        state["secret_created_dry_run"] = True
+        print(
+            yaml.safe_dump(
+                {
+                    "apiVersion": "v1",
+                    "kind": "Secret",
+                    "metadata": {"name": "sops-age", "namespace": "flux-system"},
+                }
+            )
+        )
     elif args[:2] == ["apply", "-f"]:
         if args[2].endswith("tmp-install.yaml"):
             state["crd"] = True
@@ -59,12 +87,34 @@ elif tool == "kubectl":
             if state.get("drift") == "legacy-controllers":
                 state["legacy"] = True
         elif args[2] == "-":
-            docs = list(yaml.safe_load_all(sys.stdin.read()))
-            state["submitted"] = docs
-            platform = [d for d in docs if d["kind"] == "Kustomization"]
-            state["path"] = platform[0]["spec"]["path"]
-            if state.get("drift") == "sync":
-                state["path"] = "./clusters/prod"
+            raw = sys.stdin.read()
+            # A dry-run Secret producer and its piped consumer start together.
+            # Reload after EOF so the producer's completed call is retained.
+            state = json.loads(state_path.read_text())
+            state["calls"].append(call)
+            docs = list(yaml.safe_load_all(raw))
+            if args == ["apply", "-f", "-", "--server-side", "--force-conflicts"]:
+                if len(docs) != 2 or [d.get("kind") for d in docs if d] != [
+                    "GitRepository",
+                    "Kustomization",
+                ]:
+                    fail()
+                state["submitted"] = docs
+                state["path"] = docs[1]["spec"]["path"]
+                if state.get("drift") == "sync":
+                    state["path"] = "./clusters/prod"
+            elif args == ["apply", "-f", "-"]:
+                expected = {
+                    "apiVersion": "v1",
+                    "kind": "Secret",
+                    "metadata": {"name": "sops-age", "namespace": "flux-system"},
+                }
+                if docs != [expected] or not state.get("secret_created_dry_run"):
+                    fail()
+                state["secret_applied"] = docs[0]
+                state["secret_exists"] = True
+            else:
+                fail()
         else:
             fail()
     elif args[0] == "wait" and state.get("failure") in args:

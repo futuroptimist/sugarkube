@@ -169,9 +169,13 @@ just platform-apply env=staging
 ```
 
 Use the actual environment (`dev`, `staging`, or `prod`); `int` is a deprecated
-alias for staging. The bootstrap recipe invokes `scripts/flux-bootstrap.sh`
-with that environment. The direct helper also requires an explicit argument
-or `CLUSTER_ENV`. `platform-apply` refuses to reconcile if its requested
+alias for staging. Both `just flux-bootstrap` and its compatibility alias
+`just platform-bootstrap` require an explicit environment; omitting it now
+stops before any cluster operation instead of implicitly selecting dev.
+The bootstrap recipe invokes `scripts/flux-bootstrap.sh` with that environment.
+The direct helper also requires an explicit argument or `CLUSTER_ENV`.
+For compatibility, `platform-apply` retains its dev default, but use an explicit
+environment for operational commands. It refuses to reconcile if its requested
 environment differs from the actual platform path or a legacy Kustomization
 is present. Neither operation grants
 approval for a cluster migration, recovery, or production deployment.
