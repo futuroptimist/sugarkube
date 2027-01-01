@@ -14,7 +14,7 @@ release_count="$(jq '[.[] | select(.name == "cloudflare-tunnel")] | length' <<<"
 [[ "$(jq -r '.[] | select(.name == "cloudflare-tunnel") | .chart' <<<"${releases}")" == "cloudflare-tunnel-0.3.2" ]] || { echo "ERROR: release must use chart cloudflare-tunnel-0.3.2." >&2; exit 4; }
 
 deployment="$(kubectl -n cloudflare get deployment cloudflare-tunnel -o json)"
-expected_image='cloudflare/cloudflared:2026.7.3@sha256:e39ee8da81ad5e05d77f38d2f51c60ca51bf2a8450ac3abab50c17fdb91d91bf'
+expected_image='cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4'
 jq -e --arg image "${expected_image}" '
   .metadata.labels["app.kubernetes.io/managed-by"] == "Helm" and
   .spec.replicas == 2 and
