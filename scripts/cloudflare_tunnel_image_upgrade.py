@@ -92,6 +92,49 @@ def digest(obj):
     ).hexdigest()
 
 
+def config_binding(config):
+    """Bind only the explicitly selected local file; retain no raw contents."""
+    path = Path(os.path.abspath(config))
+    require(path.resolve(strict=True) == path, "kubeconfig path changed or is not canonical")
+    limit = 1024 * 1024
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        original = os.fstat(fd)
+        require(stat.S_ISREG(original.st_mode), "kubeconfig must be a regular file")
+        require(0 <= original.st_size <= limit, "kubeconfig exceeds fingerprint size limit")
+        chunks = []
+        remaining = limit + 1
+        while remaining:
+            chunk = os.read(fd, min(remaining, 65536))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+        final = os.fstat(fd)
+        current = path.stat(follow_symlinks=False)
+
+        def identity(record):
+            return (
+                record.st_dev,
+                record.st_ino,
+                record.st_size,
+                record.st_mtime_ns,
+                record.st_ctime_ns,
+            )
+
+        require(
+            len(raw) == original.st_size
+            and identity(original) == identity(final) == identity(current)
+            and path.resolve(strict=True) == path,
+            "kubeconfig changed during fingerprint",
+        )
+    finally:
+        os.close(fd)
+    return digest({"path": str(path), "sha256": hashlib.sha256(raw).hexdigest()})
+
+
 def now():
     return dt.datetime.now(dt.timezone.utc)
 
@@ -141,23 +184,27 @@ def watch_healthy(rows, ages, names, minimum, checked_at):
         and len({r["metric"]["pod"] for r in stamps}) == len(stamps),
         "duplicate Ready-connector metric series",
     )
-    scraped = {r["metric"]["pod"]: float(r["value"][1]) for r in stamps}
+    scraped = {}
+    for row in stamps:
+        stamp = float(row["value"][1])
+        require(math.isfinite(stamp), "invalid Ready-connector scrape timestamp")
+        require(stamp <= checked_at, "future Ready-connector scrape timestamp")
+        require(
+            0 <= checked_at - float(row["value"][0]) <= 90,
+            "invalid Ready-connector scrape query timestamp",
+        )
+        scraped[row["metric"]["pod"]] = stamp
     healthy = set()
     for row in values:
         pod = row["metric"]["pod"]
-        stamp = scraped.get(pod)
-        if stamp is None:
-            continue
-        require(math.isfinite(stamp), "invalid Ready-connector scrape timestamp")
-        require(stamp <= checked_at, "future Ready-connector scrape timestamp")
-        if checked_at - stamp > 90:
-            continue
         require(
             0 <= checked_at - float(row["value"][0]) <= 90
             and metric_value(row["value"][1], minimum),
-            "fresh Ready-connector metric reports invalid or unhealthy state",
+            "Ready-connector metric reports invalid or unhealthy state",
         )
-        healthy.add(pod)
+        stamp = scraped.get(pod)
+        if stamp is not None and checked_at - stamp <= 90:
+            healthy.add(pod)
     return healthy
 
 
@@ -716,7 +763,15 @@ class Cluster:
             rows = self.metric(query)
             ages = self.metric("timestamp(" + query + ")")
             healthy.append(watch_healthy(rows, ages, names, minimum, now().timestamp()))
-        require(bool(healthy[0] & healthy[1]), "no freshly observed healthy edge connector")
+        healthy_names = healthy[0] & healthy[1]
+        if not healthy_names:
+            # A settled pair may precede its first scrape. Never treat this
+            # narrowly qualified, route-checked observation as healthy edge proof.
+            require(
+                len(pods) - len(terminating) == len(eligible) == 2
+                and all(p["spec"]["containers"][0]["image"] == target for p in eligible),
+                "no freshly observed healthy edge connector",
+            )
         routes = self.endpoints()
         return {
             "pods": [
@@ -732,8 +787,9 @@ class Cluster:
                 }
                 for p in eligible
             ],
-            "healthyEdgePods": sorted(healthy[0] & healthy[1]),
-            "pendingEdgePods": sorted(names - (healthy[0] & healthy[1])),
+            "healthyEdgePods": sorted(healthy_names),
+            "pendingEdgePods": sorted(names - healthy_names),
+            "edgeQualification": "observed-healthy" if healthy_names else "pending-target-scrapes",
             "routes": routes,
         }
 
@@ -797,7 +853,9 @@ def main():
         allowed, source_arm = (PIN,), NEW_ARM
         target, target_arm = previous, previous_arm
     if args.mode == "plan":
+        config_hash = config_binding(c.config)
         state = c.snapshot(allowed, source_arm)
+        require(config_binding(c.config) == config_hash, "kubeconfig changed during planning")
         if rollback:
             require(
                 state["deployment"]["uid"] == prior["before"]["deployment"]["uid"]
@@ -809,7 +867,7 @@ def main():
         plan = {
             "env": args.env,
             "context": c.context,
-            "kubeconfigHash": digest(c.config),
+            "kubeconfigHash": config_hash,
             "scriptHash": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "captured": now().isoformat(),
             "before": state,
@@ -829,7 +887,7 @@ def main():
     require(
         plan["env"] == args.env
         and plan["context"] == c.context
-        and plan["kubeconfigHash"] == digest(c.config)
+        and plan["kubeconfigHash"] == config_binding(c.config)
         and plan["prerequisiteSHA256"] == args.prerequisite_sha256
         and plan["planPath"] == str(args.plan)
         and plan["approvedHosts"] == hosts
@@ -853,6 +911,9 @@ def main():
     )
     before = c.snapshot((plan["before"]["deployment"]["image"],), plan["sourceARM"])
     require(before == plan["before"], "plan became stale")
+    require(
+        config_binding(c.config) == plan["kubeconfigHash"], "kubeconfig changed during preflight"
+    )
     owner_window(plan, args.confirm, args.window_end, now())
     marker = attempt_path(plan)
     write_new(
@@ -867,10 +928,14 @@ def main():
             "target": plan["target"],
         },
     )
+    require(config_binding(c.config) == plan["kubeconfigHash"], "kubeconfig changed before patch")
     c.patch(patch_operations(before["deployment"], plan["target"]))
     deadline = min(now() + dt.timedelta(minutes=5), instant(args.window_end))
     observation = 0
     while now() < deadline:
+        require(
+            config_binding(c.config) == plan["kubeconfigHash"], "kubeconfig changed during rollout"
+        )
         dep = c.get("deployment", "-n", NS, NAME)
         state = deployment_guard(dep, (plan["target"],))
         require(
@@ -908,6 +973,10 @@ def main():
             except (PendingMetrics, PendingTermination):
                 time.sleep(5)
                 continue
+            require(
+                config_binding(c.config) == plan["kubeconfigHash"],
+                "kubeconfig changed before receipt",
+            )
             final_receipt_guard(before, after, deadline, now())
             write_new(
                 Path(str(args.plan) + ".complete"), {"planHash": args.confirm, "after": after}

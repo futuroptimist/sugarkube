@@ -193,6 +193,7 @@ def test_no_live_mutation_on_failed_plan_or_repeated_attempt(monkeypatch, tmp_pa
         context = "sugar-staging"
         attempts = 0
         drift = False
+        config_drift = False
 
         def __init__(self, env, config):
             assert env == "staging"
@@ -202,6 +203,8 @@ def test_no_live_mutation_on_failed_plan_or_repeated_attempt(monkeypatch, tmp_pa
             result = json.loads(json.dumps(before))
             if self.drift:
                 result["deployment"]["resourceVersion"] = "5"
+            if self.config_drift:
+                Path(self.config).write_text("synthetic replacement during preflight")
             return result
 
         def patch(self, operations):
@@ -228,6 +231,17 @@ def test_no_live_mutation_on_failed_plan_or_repeated_attempt(monkeypatch, tmp_pa
     deadline = (upgrade.now() + dt.timedelta(minutes=15)).isoformat()
     apply = ["upgrade", "apply", *base, "--confirm", upgrade.digest(plan), "--window-end", deadline]
     monkeypatch.setattr("sys.argv", apply)
+    config.write_text("synthetic replacement at same path")
+    with pytest.raises(upgrade.Stop, match="plan identity"):
+        upgrade.main()
+    assert FakeCluster.attempts == 0
+    config.write_bytes(b"")
+    FakeCluster.config_drift = True
+    with pytest.raises(upgrade.Stop, match="kubeconfig changed during preflight"):
+        upgrade.main()
+    assert FakeCluster.attempts == 0
+    FakeCluster.config_drift = False
+    config.write_bytes(b"")
     FakeCluster.drift = True
     with pytest.raises(upgrade.Stop, match="stale"):
         upgrade.main()
@@ -863,6 +877,16 @@ def test_watch_missing_timestamp_is_pending_not_claimed_healthy():
         "terminating",
         "extra-active",
         "pending-node",
+        "all-target-pending",
+        "all-target-fresh",
+        "all-target-unhealthy",
+        "all-target-invalid",
+        "all-target-unhealthy-no-age",
+        "all-target-invalid-no-age",
+        "all-target-future-age-only",
+        "all-target-invalid-age-only",
+        "all-target-route-failure",
+        "all-target-extra-starting",
     ],
 )
 def test_actual_watch_observes_old_new_and_pending_connector(monkeypatch, tmp_path, case):
@@ -924,12 +948,46 @@ def test_actual_watch_observes_old_new_and_pending_connector(monkeypatch, tmp_pa
         extra["metadata"].update(name="extra", uid="extra")
         pods.append(extra)
 
+    if case.startswith("all-target"):
+        pods[0] = pod("target-a", "sugarkube3", upgrade.PIN, upgrade.NEW_ARM)
+        pods[1] = pod("target-b", "sugarkube4", upgrade.PIN, upgrade.NEW_ARM)
+        if case != "all-target-extra-starting":
+            pods.pop(2)
+        # The previous connector is still deleting, not a healthy edge witness.
+
     monkeypatch.setattr(c, "get", lambda kind, *args: {"items": pods if kind == "pods" else [rs]})
     timestamp = upgrade.now().timestamp()
 
     def metric(query):
-        if case == "edge":
+        if case in (
+            "edge",
+            "all-target-pending",
+            "all-target-route-failure",
+            "all-target-extra-starting",
+        ):
             return []
+        if case.startswith("all-target"):
+            if case.endswith("no-age") and query.startswith("timestamp("):
+                return []
+            if case.endswith("age-only"):
+                if not query.startswith("timestamp("):
+                    return []
+                age = timestamp + 1 if "future" in case else "+Inf"
+                return [{"metric": {"pod": "target-a"}, "value": [timestamp, age]}]
+            value = (
+                timestamp - 5
+                if query.startswith("timestamp(")
+                else "1" if query.startswith("up{") else "4"
+            )
+            if not query.startswith("timestamp("):
+                if "unhealthy" in case:
+                    value = "0"
+                if "invalid" in case:
+                    value = "+Inf"
+            return [
+                {"metric": {"pod": name}, "value": [timestamp, value]}
+                for name in ("target-a", "target-b")
+            ]
         # New connector is Ready, but its Prometheus scrape has not arrived.
         return [
             {
@@ -946,8 +1004,27 @@ def test_actual_watch_observes_old_new_and_pending_connector(monkeypatch, tmp_pa
         ]
 
     monkeypatch.setattr(c, "metric", metric)
-    monkeypatch.setattr(c, "endpoints", lambda: [{"host": "fixture", "status": 200}])
-    if case in ("good", "index"):
+
+    def routes():
+        if case == "all-target-route-failure":
+            raise upgrade.Stop("synthetic route failed")
+        return [{"host": "fixture", "status": 200}]
+
+    monkeypatch.setattr(c, "endpoints", routes)
+    if case in ("all-target-pending", "all-target-fresh"):
+        observed = c.watch({"uid": "deployment-uid"}, old, old_arm, upgrade.PIN, upgrade.NEW_ARM)
+        assert {p["name"] for p in observed["pods"]} == {"target-a", "target-b"}
+        assert observed["routes"] == [{"host": "fixture", "status": 200}]
+        assert observed["healthyEdgePods"] == (
+            [] if case.endswith("pending") else ["target-a", "target-b"]
+        )
+        assert observed["pendingEdgePods"] == (
+            ["target-a", "target-b"] if case.endswith("pending") else []
+        )
+        assert observed["edgeQualification"] == (
+            "pending-target-scrapes" if case.endswith("pending") else "observed-healthy"
+        )
+    elif case in ("good", "index"):
         observed = c.watch({"uid": "deployment-uid"}, old, old_arm, upgrade.PIN, upgrade.NEW_ARM)
         assert {p["name"] for p in observed["pods"]} == {"old", "new"}
         assert observed["healthyEdgePods"] == ["old"]
@@ -961,7 +1038,20 @@ def test_actual_watch_observes_old_new_and_pending_connector(monkeypatch, tmp_pa
             c.watch({"uid": "deployment-uid"}, old, old_arm, upgrade.PIN, upgrade.NEW_ARM)
 
 
-@pytest.mark.parametrize("case", ["success", "termination", "deadline", "replacement", "stall"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "success",
+        "termination",
+        "deadline",
+        "replacement",
+        "stall",
+        "scrape-pending",
+        "scrape-timeout",
+        "config-rollout",
+        "config-receipt",
+    ],
+)
 def test_apply_observes_rollout_and_only_writes_completion_on_success(monkeypatch, tmp_path, case):
     """Exercise the full CLI control flow, using a command-free simulated cluster."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -1002,15 +1092,21 @@ def test_apply_observes_rollout_and_only_writes_completion_on_success(monkeypatc
             if allowed == (upgrade.PIN,):
                 type(self).snapshots += 1
                 assert previous_image == upgrade.OLD["staging"][0]
-                if self.snapshots == 1 and case == "success":
+                if case == "scrape-timeout" or (
+                    self.snapshots == 1 and case in ("success", "scrape-pending")
+                ):
                     raise upgrade.PendingMetrics("synthetic scrape pending")
                 if self.snapshots == 1 and case == "termination":
                     raise upgrade.PendingTermination("synthetic previous pod deleting")
+                if case == "config-receipt":
+                    Path(self.config).write_text("synthetic changed before receipt")
                 return after
             return before
 
         def patch(self, operations):
             self.patches.append(operations)
+            if case == "config-rollout":
+                Path(self.config).write_text("synthetic changed after patch")
             if case == "stall":
                 # Accepted mutation, but the owner window already expired.
                 now[0] += dt.timedelta(minutes=16)
@@ -1025,6 +1121,17 @@ def test_apply_observes_rollout_and_only_writes_completion_on_success(monkeypatc
         def watch(self, state, *args):
             if case == "deadline":
                 now[0] += dt.timedelta(minutes=6)
+            pending = case == "scrape-timeout" or (case == "scrape-pending" and self.reads == 1)
+            if case.startswith("scrape-"):
+                return {
+                    "pods": ["target-a", "target-b"],
+                    "healthyEdgePods": [] if pending else ["target-a", "target-b"],
+                    "pendingEdgePods": ["target-a", "target-b"] if pending else [],
+                    "routes": [{"host": "fixture", "status": 200}],
+                    "edgeQualification": (
+                        "pending-target-scrapes" if pending else "observed-healthy"
+                    ),
+                }
             return {"pods": [], "healthyEdgePods": [], "pendingEdgePods": [], "routes": []}
 
     monkeypatch.setattr(upgrade, "Cluster", FakeCluster)
@@ -1053,7 +1160,7 @@ def test_apply_observes_rollout_and_only_writes_completion_on_success(monkeypatc
         (now[0] + dt.timedelta(minutes=15)).isoformat(),
     ]
     monkeypatch.setattr("sys.argv", args)
-    if case in ("success", "termination"):
+    if case in ("success", "termination", "scrape-pending"):
         upgrade.main()
         assert json.loads(Path(str(plan_path) + ".complete").read_text())["after"] == after
         assert FakeCluster.reads == (3 if case == "success" else 2) and FakeCluster.snapshots == 2
@@ -1066,6 +1173,22 @@ def test_apply_observes_rollout_and_only_writes_completion_on_success(monkeypatc
         assert not Path(str(plan_path) + ".complete").exists()
     assert len(FakeCluster.patches) == 1
     assert upgrade.attempt_path(plan).is_file()
+    if case in ("scrape-pending", "scrape-timeout"):
+        observations = sorted(upgrade.attempt_directory().glob("*.observation-*.json"))
+        first = json.loads(observations[0].read_text())["watch"]
+        assert first["edgeQualification"] == "pending-target-scrapes"
+        assert not first["healthyEdgePods"]
+        if case == "scrape-timeout":
+            assert len(observations) == 60 and FakeCluster.snapshots == 60
+            assert all(
+                json.loads(p.read_text())["watch"]["edgeQualification"] == "pending-target-scrapes"
+                for p in observations
+            )
+        else:
+            assert (
+                json.loads(observations[-1].read_text())["watch"]["edgeQualification"]
+                == "observed-healthy"
+            )
 
 
 def test_cli_stop_is_local_and_does_not_print_raw_values(monkeypatch, tmp_path, capsys):
@@ -1113,3 +1236,37 @@ def test_verified_runtime_kind_accepts_only_index_and_manifest(arm, index):
         upgrade.verified_runtime_kind("sha256:" + "9" * 64, arm)
     with pytest.raises(upgrade.Stop):
         upgrade.verified_runtime_kind(index, "sha256:" + "8" * 64)
+
+
+def test_config_binding_file_contents_and_regular_file(tmp_path):
+    config = tmp_path / "fixture"
+    config.write_text("synthetic contents")
+    first = upgrade.config_binding(config)
+    config.write_text("synthetic changed")
+    assert upgrade.config_binding(config) != first
+    with pytest.raises(upgrade.Stop, match="regular file"):
+        upgrade.config_binding(tmp_path)
+
+
+@pytest.mark.parametrize("case", ["oversize", "alias", "drift"])
+def test_config_binding_rejects_unsafe_fixture(tmp_path, monkeypatch, case):
+    config = tmp_path / "fixture"
+    config.write_bytes(b"synthetic")
+    if case == "oversize":
+        config.write_bytes(b"x" * (1024 * 1024 + 1))
+    elif case == "alias":
+        alias = tmp_path / "alias"
+        alias.symlink_to(config)
+        config = alias
+    else:
+        original_read = upgrade.os.read
+
+        def changed(fd, count):
+            data = original_read(fd, count)
+            if data:
+                config.write_bytes(b"synthetic altered")
+            return data
+
+        monkeypatch.setattr(upgrade.os, "read", changed)
+    with pytest.raises(upgrade.Stop):
+        upgrade.config_binding(config)

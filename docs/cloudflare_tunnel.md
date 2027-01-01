@@ -139,7 +139,7 @@ Run these commands on `sugarkube0` (or whichever node has the Sugarkube checkout
 
    `CF_TUNNEL_NAME` only affects naming inside Kubernetes; connectivity is driven by the tunnel token.
 
-3. Install or update the chart and Secret on the cluster (namespace is created if needed). `env=dev`
+3. Initially install the chart and Secret on the cluster (namespace is created if needed). `env=dev`
    or `env=staging` refers to the Sugarkube environment name, not a Cloudflare concept:
 
    ```bash
@@ -148,7 +148,14 @@ Run these commands on `sugarkube0` (or whichever node has the Sugarkube checkout
 
    Passing `token=` explicitly keeps the intent obvious. The recipe strips common prefixes
    (`token=<jwt>`, `TUNNEL_TOKEN=<jwt>`, or a full `cloudflared ... --token <jwt>` command) and mounts
-   the Secret directly as `TUNNEL_TOKEN`.
+   the Secret directly as `TUNNEL_TOKEN`. The initial-only recipe refuses an existing connector
+   name or connector label in any namespace, or an existing release. It validates a missing
+   token before installing, then creates the missing Secret only after a successful create-only
+   Helm claim and an exact ownership/inventory recheck. Helm does not wait for Ready before the
+   required Secret exists. Existing Secrets are never overwritten or read for their value.
+   This coordinates canonical installers, not arbitrary concurrent cluster actors; do not run
+   other connector creation or replacement concurrently. A failed or uncertain claim requires
+   owner diagnosis, not an automatic reset or retry.
 
 4. Verify readiness (Pods should report `/ready` = `200`):
 

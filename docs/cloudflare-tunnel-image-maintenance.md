@@ -50,6 +50,10 @@ five existing apps and the public v3.3 preview at
 and play routes, not an assumed live probe. If the inventory differs, stop for
 a reviewed update. This CLI has no Cloudflare credential or dashboard access.
 Production remains blocked if any existing rollout prerequisites are unmet.
+Maintenance checks existing connector labels cluster-wide, then exact
+Deployment identity in the expected namespace; it is not an inventory of
+unlabeled lookalike workloads. The initial-only installer separately refuses
+any exact connector name or matching connector label in every namespace.
 
 Run the script on an authorized operator host with an explicit kubeconfig and
 its matching current context. Start with staging. These examples are an
@@ -86,7 +90,16 @@ python3 scripts/cloudflare_tunnel_image_upgrade.py apply \
   --confirm "$APPROVED_PLAN_SHA256" --window-end "$APPROVED_END_UTC"
 ```
 
-The plan binds its canonical local path and a stable operation ID to its checksum.
+The plan binds its canonical local path, the explicitly selected kubeconfig
+path and file-content fingerprint, and a stable operation ID to its checksum.
+The kubeconfig contents are never printed or retained, only the private
+fingerprint. A canonical regular file no larger than one MiB is read through
+one local descriptor, with identity and size checks before and after the read.
+The helper rechecks it after preflight, before the patch, during
+observation and before completion. Keep the selected local file and any
+referenced files unchanged for the full operation. These checks are not an
+atomic lock against concurrent local file replacement.
+
 The attempt registry under `~/.local/state/sugarkube/cloudflare-image-attempts`
 is owner-private and keyed by exact deployment/release/target identity, so a copied
 or regenerated plan cannot silently retry the same operation on that operator
@@ -117,7 +130,12 @@ The completion receipt includes a fresh image/replica, release, edge and route
 check. A settled Deployment with two qualified target pods may still have
 owned previous-image pods terminating, as described in the [Deployment documentation](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#terminating-pods).
 The helper waits read-only within the original approved deadline; unrelated
-or excess pods fail closed. Expected deleting pods are identified by the old
+or excess pods fail closed. If both exact target pods are Ready before their
+first healthy scrape, no other nonterminating pod exists, the approved routes
+pass, and no fresh connector metric is invalid or unhealthy, the observation
+is explicitly pending rather than evidence of a healthy edge. A mixed rollout
+without a freshly healthy edge stops. Completion still requires fresh healthy
+metrics for both target pods. Expected deleting pods are identified by the old
 image specification, owner and node, not counted as Ready or qualified runtime
 image evidence. Completion requires exactly two nonterminating target pods
 with qualified runtime digests and no remaining terminating connectors. Polling cannot prove every controller transition was observed; the existing

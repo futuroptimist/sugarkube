@@ -211,11 +211,19 @@ def _run_cf_tunnel_install_recipe(
         if [ {{TOKEN_SET}} = yes ]; then
             export CF_TUNNEL_TOKEN={{TOKEN}}
         fi
+        installed=no
         helm() {
             if [ "$*" = "list -A --all -o json" ]; then
-                printf '[]\n'
+                if [ "$installed" = yes ]; then
+                    release='[{"name":"cloudflare-tunnel","namespace":"cloudflare", '
+                    release="$release"'"status":"deployed","chart":"cloudflare-tunnel-0.3.2"}]'
+                    printf '%s\n' "$release"
+                else
+                    printf '[]\n'
+                fi
                 return
             fi
+            if [ "$1" = install ]; then installed=yes; fi
             printf 'HELM:%s\n' "$*"
             if [ ! -t 0 ]; then
                 sed 's/^/HELM_STDIN:/' <&0
@@ -223,7 +231,15 @@ def _run_cf_tunnel_install_recipe(
         }
         kubectl() {
             if [ "$1 $2 $3" = "get deployment -A" ]; then
-                printf '%s\n' ''
+                if [ "$installed" = yes ]; then
+                    printf '%s\n' 'cloudflare/cloudflare-tunnel|cloudflare-tunnel'
+                else
+                    printf '%s\n' ''
+                fi
+                return
+            fi
+            if [[ "$*" == "-n cloudflare get deployment cloudflare-tunnel -o jsonpath="* ]]; then
+                printf '%s\n' 'fixture-uid|cloudflare-tunnel|cloudflare'
                 return
             fi
             printf 'KUBECTL:%s\n' "$*"
@@ -256,7 +272,15 @@ def _run_cf_tunnel_install_recipe(
 
 
 def _run_actual_cf_tunnel_install(
-    tmp_path: Path, *, secret_exists: bool, existing: bool = False, install_fails: bool = False
+    tmp_path: Path,
+    *,
+    secret_exists: bool,
+    existing: bool = False,
+    install_fails: bool = False,
+    foreign_existing: bool = False,
+    claim_race: bool = False,
+    bad_owner: bool = False,
+    provide_fixture: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     """Run Just's fully rendered recipe against command-recording stubs."""
 
@@ -270,8 +294,23 @@ def _run_actual_cf_tunnel_install(
             if [ "$1 $2 $3" = "get deployment -A" ]; then
                 if [ "${EXISTING}" = yes ]; then
                     printf 'cloudflare/cloudflare-tunnel|\n'
+                elif [ "${FOREIGN_EXISTING}" = yes ]; then
+                    printf 'foreign/cloudflare-tunnel|\n'
+                elif [ -f "${CALL_LOG}.installed" ]; then
+                    printf '%s\n' 'cloudflare/cloudflare-tunnel|cloudflare-tunnel'
+                    if [ "${CLAIM_RACE}" = yes ]; then
+                        printf '%s\n' 'other/cloudflare-tunnel|'
+                    fi
                 else
                     printf '%s\n' ''
+                fi
+                exit
+            fi
+            if [[ "$*" == "-n cloudflare get deployment cloudflare-tunnel -o jsonpath="* ]]; then
+                if [ "${BAD_OWNER}" = yes ]; then
+                    printf '%s\n' 'fixture-uid|other|cloudflare'
+                else
+                    printf '%s\n' 'fixture-uid|cloudflare-tunnel|cloudflare'
                 fi
                 exit
             fi
@@ -286,7 +325,13 @@ def _run_actual_cf_tunnel_install(
             exit 0
         fi
         if [ "$*" = "list -A --all -o json" ]; then
-            printf '[]\n'
+            if [ -f "${CALL_LOG}.installed" ]; then
+                release='[{"name":"cloudflare-tunnel","namespace":"cloudflare", '
+                release="$release"'"status":"deployed","chart":"cloudflare-tunnel-0.3.2"}]'
+                printf '%s\n' "$release"
+            else
+                printf '[]\n'
+            fi
             exit
         fi
         if [ "$*" = "-n cloudflare list --filter ^cloudflare-tunnel$ --output json" ]; then
@@ -295,6 +340,7 @@ def _run_actual_cf_tunnel_install(
         if [ "${1:-}" = install ]; then
             cat >/dev/null
             [ "${INSTALL_FAILS}" = no ] || exit 88
+            : >"${CALL_LOG}.installed"
         fi
         """)
     for command in ("kubectl", "helm"):
@@ -314,8 +360,13 @@ def _run_actual_cf_tunnel_install(
             "SECRET_EXISTS": "yes" if secret_exists else "no",
             "EXISTING": "yes" if existing else "no",
             "INSTALL_FAILS": "yes" if install_fails else "no",
+            "FOREIGN_EXISTING": "yes" if foreign_existing else "no",
+            "CLAIM_RACE": "yes" if claim_race else "no",
+            "BAD_OWNER": "yes" if bad_owner else "no",
         }
     )
+    if provide_fixture:
+        environment["CF_TUNNEL_TOKEN"] = "eyJ" + "synthetic-test-token"
     result = subprocess.run(
         ["just", "cf-tunnel-install", "env=staging"],
         cwd=REPO_ROOT,
@@ -406,7 +457,8 @@ def test_recipe_relies_on_rollout_status_not_helm_wait(cf_recipe_body: str) -> N
         in cf_recipe_body
     )
     assert "helm install cloudflare-tunnel" in cf_recipe_body
-    assert "--wait" not in cf_recipe_body
+    assert "--wait=false" in cf_recipe_body
+    assert not re.search(r"--wait(?:=true|\s|$)", cf_recipe_body)
 
 
 def test_failed_rollout_never_deletes_both_connectors(cf_recipe_body: str) -> None:
@@ -625,3 +677,33 @@ def test_nonstaging_initial_helm_uses_exact_index_without_transient_tag() -> Non
     assert "2024.8.3" not in result.stdout and "2026.7.3" not in result.stdout
     assert "HELM:install cloudflare-tunnel" in result.stdout
     assert "HELM:upgrade" not in result.stdout
+
+
+@pytest.mark.parametrize("case", ["foreign_existing", "claim_race", "bad_owner", "install_fails"])
+def test_initial_secret_not_created_before_verified_helm_claim(tmp_path, case):
+    result, calls = _run_actual_cf_tunnel_install(
+        tmp_path, secret_exists=False, provide_fixture=True, **{case: True}
+    )
+    assert result.returncode != 0
+    assert "kubectl:-n cloudflare create -f -" not in calls
+    assert "kubectl:-n cloudflare patch deployment" not in calls
+    assert "synthetic-test-token" not in result.stdout + result.stderr + calls
+    if case == "foreign_existing":
+        assert "helm:install" not in calls
+    else:
+        assert "helm:install" in calls
+
+
+def test_initial_secret_created_only_after_claim_and_no_helm_wait(tmp_path):
+    result, calls = _run_actual_cf_tunnel_install(
+        tmp_path, secret_exists=False, provide_fixture=True
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--wait=false" in calls
+    assert calls.index("helm:install") < calls.index(
+        "kubectl:-n cloudflare get deployment cloudflare-tunnel"
+    )
+    assert calls.index("kubectl:-n cloudflare get deployment cloudflare-tunnel") < calls.index(
+        "kubectl:-n cloudflare create -f -"
+    )
+    assert "synthetic-test-token" not in result.stdout + result.stderr + calls

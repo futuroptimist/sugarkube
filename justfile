@@ -580,7 +580,7 @@ cf-tunnel-install env='dev' token='':
         # Inspect only Deployment names and labels; include exact name even if labels drift.
         existing_deployments=$(kubectl get deployment -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/name}{"\n"}{end}')
         existing_releases=$(helm list -A --all -o json)
-        if grep -Eq '(^cloudflare/cloudflare-tunnel\||\|cloudflare-tunnel$)' <<<"${existing_deployments}" ||
+        if grep -Eq '(^[^/]+/cloudflare-tunnel\||\|cloudflare-tunnel$)' <<<"${existing_deployments}" ||
            ! jq -e 'type == "array" and all(.[]; .name != "cloudflare-tunnel")' <<<"${existing_releases}" >/dev/null; then
             echo "STOP: existing tunnel or ambiguous discovery. Use guarded image-only maintenance." >&2
             exit 2
@@ -596,6 +596,7 @@ cf-tunnel-install env='dev' token='':
 
     kubectl get namespace cloudflare >/dev/null 2>&1 || kubectl create namespace cloudflare
 
+    create_initial_secret=no
     if kubectl -n cloudflare get secret tunnel-token -o name >/dev/null 2>&1; then
     echo "Using existing cloudflare/tunnel-token Secret; its value was not read or changed."
     else
@@ -631,9 +632,8 @@ cf-tunnel-install env='dev' token='':
     echo "Ensure you copied the connector token from the 'tunnel run --token' snippet." >&2
     fi
 
-    # Create only; a concurrent token Secret is not overwritten. Keep the token out of argv.
-    printf '%s' "${token}" | jq -Rs '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"tunnel-token","namespace":"cloudflare"},"type":"Opaque","stringData":{"token":.}}' |
-      kubectl -n cloudflare create -f -
+    # Validate input before the initial Helm claim, but do not create the Secret yet.
+    create_initial_secret=yes
     fi
 
     helm repo add cloudflare https://cloudflare.github.io/helm-charts --force-update
@@ -662,15 +662,31 @@ cf-tunnel-install env='dev' token='':
     # Recheck after chart prep; Helm install refuses a concurrent/existing release.
     assert_initial_tunnel_install
     if ! helm install cloudflare-tunnel cloudflare/cloudflare-tunnel \
-      --namespace cloudflare --create-namespace "${helm_values[@]}" <<<"${values_yaml}"; then
+      --namespace cloudflare --create-namespace --wait=false "${helm_values[@]}" <<<"${values_yaml}"; then
         echo "Initial Helm install failed; stop without patching any existing connector." >&2
         exit 1
     fi
 
-    if ! kubectl -n cloudflare get deploy cloudflare-tunnel >/dev/null 2>&1; then
-    echo "cloudflare-tunnel deployment not found after Helm install; aborting." >&2
-    helm -n cloudflare status cloudflare-tunnel || true
-    exit 1
+    # Helm's create-only release and Deployment name coordinate canonical installers.
+    # Do not await Ready: a missing required Secret can prevent startup.
+    assert_claimed_tunnel_install() {
+        claimed_deployments=$(kubectl get deployment -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/name}{"\n"}{end}')
+        claimed_connectors=$(grep -E '(^[^/]+/cloudflare-tunnel\||\|cloudflare-tunnel$)' <<<"${claimed_deployments}" || true)
+        claimed_releases=$(helm list -A --all -o json)
+        claimed_owner=$(kubectl -n cloudflare get deployment cloudflare-tunnel -o jsonpath='{.metadata.uid}{"|"}{.metadata.annotations.meta\.helm\.sh/release-name}{"|"}{.metadata.annotations.meta\.helm\.sh/release-namespace}')
+        if [ "${claimed_connectors}" != 'cloudflare/cloudflare-tunnel|cloudflare-tunnel' ] ||
+           ! jq -e 'type == "array" and ([.[] | select(.name == "cloudflare-tunnel")] | length == 1 and all(.[]; .namespace == "cloudflare" and .status == "deployed" and .chart == "cloudflare-tunnel-0.3.2"))' <<<"${claimed_releases}" >/dev/null ||
+           ! grep -Eq '^[^|]+\|cloudflare-tunnel\|cloudflare$' <<<"${claimed_owner}"; then
+            echo "STOP: initial tunnel ownership or connector discovery changed; no token creation or deployment patch." >&2
+            exit 2
+        fi
+    }
+    assert_claimed_tunnel_install
+    if [ "${create_initial_secret}" = yes ]; then
+        # The initial release now owns the exact connector. Create only; a concurrent
+        # token Secret is not overwritten. Keep the token out of argv.
+        printf '%s' "${token}" | jq -Rs '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"tunnel-token","namespace":"cloudflare"},"type":"Opaque","stringData":{"token":.}}' |
+          kubectl -n cloudflare create -f -
     fi
 
     # Force remote-managed token-mode authentication by injecting the TUNNEL_TOKEN env var and running cloudflared
