@@ -68,6 +68,10 @@ class PendingMetrics(Stop):
     """The current pods have not yet appeared in a fresh scrape."""
 
 
+class PendingTermination(Stop):
+    """Owned, expected old pods are still terminating after the rollout settles."""
+
+
 def require(condition, message):
     if not condition:
         raise Stop(message)
@@ -169,6 +173,34 @@ def final_receipt_guard(before, after, deadline, checked_at):
         and after["nodeUIDs"] == before["nodeUIDs"],
         "unexpected release, deployment, generation, template, or node identity change",
     )
+
+
+def verified_runtime_kind(actual, arm):
+    """Only accept representations backed by the reviewed registry index."""
+    pinned_by_arm = {NEW_ARM: PIN, **{child: pin for pin, child in OLD.values()}}
+    require(arm in pinned_by_arm, "unqualified runtime image manifest")
+    if actual == arm:
+        return "arm64-manifest"
+    index = pinned_by_arm[arm].split("@")[1]
+    require(actual == index, "runtime image digest is neither verified index nor ARM manifest")
+    return "verified-index"
+
+
+def validate_terminating(pods, rs_ids, previous_image, expected_nodes):
+    """Accept only expected previous-image connectors on the qualified nodes."""
+    for pod in pods:
+        owners = pod["metadata"].get("ownerReferences", [])
+        require(
+            len(owners) == 1
+            and owners[0].get("uid") in rs_ids
+            and owners[0].get("controller") is True
+            and len(pod["spec"]["containers"]) == 1
+            and previous_image is not None
+            and pod["spec"]["containers"][0]["image"] == previous_image
+            and pod["spec"].get("nodeName") in expected_nodes,
+            "unexpected terminating connector ownership, node, or image",
+        )
+    require(len(pods) <= 2, "unexpected excess terminating connectors")
 
 
 def pod_digest(pod):
@@ -310,7 +342,7 @@ def settled(dep):
     )
 
 
-def verify_pods(pods, rs, deployment, image_id):
+def verify_pods(pods, rs, deployment, image_id, expected_nodes, previous_image=None):
     rs_ids = {
         item["metadata"]["uid"]
         for item in rs
@@ -326,9 +358,11 @@ def verify_pods(pods, rs, deployment, image_id):
             }
         ]
     }
-    require(len(pods) == 2, "exactly two settled pods required")
+    terminating = [p for p in pods if p["metadata"].get("deletionTimestamp")]
+    current = [p for p in pods if not p["metadata"].get("deletionTimestamp")]
+    require(len(current) == 2, "exactly two nonterminating settled pods required")
     result = []
-    for p in pods:
+    for p in current:
         meta = p["metadata"]
         owners = meta.get("ownerReferences", [])
         require(
@@ -338,19 +372,26 @@ def verify_pods(pods, rs, deployment, image_id):
             and len(owners) == 1
             and owners[0].get("uid") in rs_ids
             and owners[0].get("controller") is True
-            and p["spec"]["containers"][0]["image"] == deployment["image"]
-            and pod_digest(p) == image_id,
-            "pod ownership, readiness, or exact ARM image mismatch",
+            and len(p["spec"]["containers"]) == 1
+            and p["spec"]["containers"][0]["image"] == deployment["image"],
+            "pod ownership, readiness, or exact image spec mismatch",
         )
+        actual = pod_digest(p)
+        representation = verified_runtime_kind(actual, image_id)
         result.append(
             {
                 "name": meta["name"],
                 "uid": meta["uid"],
                 "node": p["spec"]["nodeName"],
-                "imageID": image_id,
+                "imageID": actual,
+                "imageIDKind": representation,
             }
         )
     require(len({p["node"] for p in result}) == 2, "connectors not node-separated")
+    require({p["node"] for p in result} <= expected_nodes, "pod outside expected nodes")
+    validate_terminating(terminating, rs_ids, previous_image, expected_nodes)
+    if terminating:
+        raise PendingTermination("owned previous connector deletion is still pending")
     return sorted(result, key=lambda p: p["uid"])
 
 
@@ -517,7 +558,7 @@ class Cluster:
                     results.append({"host": host, "path": path, "status": response.status})
         return results
 
-    def snapshot(self, allowed, image_id):
+    def snapshot(self, allowed, image_id, previous_image=None):
         require(
             command(["kubectl", "--kubeconfig", self.config, "config", "current-context"]).strip()
             == self.context,
@@ -549,8 +590,9 @@ class Cluster:
             self.get("rs", "-n", NS, "-l", SELECTOR)["items"],
             state,
             image_id,
+            expected,
+            previous_image,
         )
-        require({p["node"] for p in pods} <= expected, "pod outside expected nodes")
         third = next(n for n in nodes if n["metadata"]["name"] not in {p["node"] for p in pods})
         node = third["metadata"]["name"]
         require(
@@ -623,25 +665,36 @@ class Cluster:
                 for o in r["metadata"].get("ownerReferences", [])
             )
         }
+        expected_nodes = {
+            f"sugarkube{i}" for i in (range(3, 6) if self.env == "staging" else range(3))
+        }
+        terminating = [p for p in pods if p["metadata"].get("deletionTimestamp")]
+        validate_terminating(terminating, owned, old_image, expected_nodes)
+        require(len(pods) - len(terminating) <= 3, "unexpected excess active connectors")
         eligible = []
         for pod in pods:
             meta = pod["metadata"]
             if meta.get("deletionTimestamp"):
                 continue
+            owners = meta.get("ownerReferences", [])
             require(
-                any(
-                    o.get("uid") in owned and o.get("controller") is True
-                    for o in meta.get("ownerReferences", [])
-                ),
+                len(owners) == 1
+                and owners[0].get("uid") in owned
+                and owners[0].get("controller") is True,
                 "unexpected connector owner",
             )
+            assigned = pod["spec"].get("nodeName")
+            require(not assigned or assigned in expected_nodes, "unexpected connector node")
+            require(len(pod["spec"]["containers"]) == 1, "unexpected pod container count")
             image = pod["spec"]["containers"][0]["image"]
             require(image in (old_image, target), "unexpected connector image during rollout")
             if ready(pod):
                 require(
-                    pod["status"]["phase"] == "Running"
-                    and pod_digest(pod) == (old_arm if image == old_image else target_arm),
-                    "unexpected running connector image",
+                    pod["status"]["phase"] == "Running",
+                    "unexpected running connector state",
+                )
+                verified_runtime_kind(
+                    pod_digest(pod), old_arm if image == old_image else target_arm
                 )
                 eligible.append(pod)
         require(
@@ -650,9 +703,6 @@ class Cluster:
             "observed connector Ready count or node separation fell below contract",
         )
         names = {p["metadata"]["name"] for p in eligible}
-        expected_nodes = {
-            f"sugarkube{i}" for i in (range(3, 6) if self.env == "staging" else range(3))
-        }
         require(
             {p["spec"]["nodeName"] for p in eligible} <= expected_nodes,
             "connector scheduled outside expected nodes",
@@ -675,6 +725,10 @@ class Cluster:
                     "uid": p["metadata"]["uid"],
                     "node": p["spec"]["nodeName"],
                     "imageID": pod_digest(p),
+                    "imageIDKind": verified_runtime_kind(
+                        pod_digest(p),
+                        old_arm if p["spec"]["containers"][0]["image"] == old_image else target_arm,
+                    ),
                 }
                 for p in eligible
             ],
@@ -846,8 +900,12 @@ def main():
         require(now() < deadline, "rollout observations exceeded approved window")
         if settled(dep):
             try:
-                after = c.snapshot((plan["target"],), plan["targetARM"])
-            except PendingMetrics:
+                after = c.snapshot(
+                    (plan["target"],),
+                    plan["targetARM"],
+                    previous_image=before["deployment"]["image"],
+                )
+            except (PendingMetrics, PendingTermination):
                 time.sleep(5)
                 continue
             final_receipt_guard(before, after, deadline, now())

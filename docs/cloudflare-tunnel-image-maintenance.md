@@ -64,7 +64,8 @@ python3 scripts/cloudflare_tunnel_image_upgrade.py plan \
 
 The plan is read-only with respect to the cluster. It records a sanitized
 snapshot, checks exact Helm release ownership and chart revision, expected
-three ARM64 nodes, two current Ready pods on separate nodes with exact image IDs,
+three ARM64 nodes, two current Ready pods on separate nodes with exact verified
+image specifications and runtime digest representations,
 the existing zero-unavailable / one-surge strategy, readiness-only probes,
 a disruption budget, metrics discovery, fresh per-pod edge connections,
 inactive alert rules and approved application health endpoints. It requires a
@@ -101,8 +102,25 @@ There is no automatic retry, second patch, mutation to fix scheduling, or
 automatic rollback. A stop after submission does not cancel the controller's
 rollout: inspect read-only state before considering a new approved operation.
 Private observation records retain each successful sampled pod/edge/route check.
+A runtime may report either the reviewed multiarchitecture index digest or the
+verified ARM64 child manifest digest. The [containerd implementation](https://github.com/containerd/containerd/blob/main/internal/cri/server/container_status.go)
+explicitly permits the multiarchitecture index in its CRI image reference.
+The [Kubernetes kubelet implementation](https://github.com/kubernetes/kubernetes/blob/v1.35.4/pkg/kubelet/kuberuntime/kuberuntime_container.go)
+prefers the separate image ID when present and falls back to that reference.
+The receipt records the actual digest and whether it was the verified index or
+ARM64 manifest; an index is not direct observation of the child manifest.
+The node identity and ARM64 architecture and the exact image specification
+must still qualify. Unknown digests, including unqualified configuration
+digests, stop the check.
+
 The completion receipt includes a fresh image/replica, release, edge and route
-check. Polling cannot prove every controller transition was observed; the existing
+check. A settled Deployment with two qualified target pods may still have
+owned previous-image pods terminating, as described in the [Deployment documentation](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#terminating-pods).
+The helper waits read-only within the original approved deadline; unrelated
+or excess pods fail closed. Expected deleting pods are identified by the old
+image specification, owner and node, not counted as Ready or qualified runtime
+image evidence. Completion requires exactly two nonterminating target pods
+with qualified runtime digests and no remaining terminating connectors. Polling cannot prove every controller transition was observed; the existing
 zero-unavailable/one-surge strategy controls rollout ordering. There is no
 cross-resource atomicity guarantee for node, route, metrics, or disruption-budget
 state; any observed drift stops the helper. Observe public routes throughout the maintenance window. Test real

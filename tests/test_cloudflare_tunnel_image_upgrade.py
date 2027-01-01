@@ -198,7 +198,7 @@ def test_no_live_mutation_on_failed_plan_or_repeated_attempt(monkeypatch, tmp_pa
             assert env == "staging"
             self.config = str(config)
 
-        def snapshot(self, allowed, image_id):
+        def snapshot(self, allowed, image_id, previous_image=None):
             result = json.loads(json.dumps(before))
             if self.drift:
                 result["deployment"]["resourceVersion"] = "5"
@@ -270,7 +270,26 @@ def test_no_live_mutation_on_failed_plan_or_repeated_attempt(monkeypatch, tmp_pa
     assert FakeCluster.attempts == 1
 
 
-@pytest.mark.parametrize("case", ["good", "node", "taint", "capacity", "pdb", "image", "pending"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "good",
+        "index",
+        "node",
+        "taint",
+        "capacity",
+        "pdb",
+        "image",
+        "pending",
+        "terminating",
+        "unexpected-terminating",
+        "terminating-owner",
+        "terminating-node",
+        "terminating-excess",
+        "target-terminating",
+        "target-extra-active",
+    ],
+)
 def test_snapshot_qualification_is_fail_closed(monkeypatch, tmp_path, case):
     config = tmp_path / "config"
     config.touch()
@@ -372,6 +391,42 @@ def test_snapshot_qualification_is_fail_closed(monkeypatch, tmp_path, case):
         pdb["status"]["currentHealthy"] = 1
     if case == "image":
         pods[0]["status"]["containerStatuses"][0]["imageID"] = "sha256:" + "0" * 64
+    if case == "index":
+        pods[0]["status"]["containerStatuses"][0]["imageID"] = upgrade.OLD["staging"][0].split("@")[
+            1
+        ]
+    if case in (
+        "terminating",
+        "unexpected-terminating",
+        "terminating-owner",
+        "terminating-node",
+        "terminating-excess",
+        "target-terminating",
+        "target-extra-active",
+    ):
+        old_pod = json.loads(json.dumps(pods[0]))
+        old_pod["metadata"].update(
+            name="terminating", uid="terminating", deletionTimestamp="fixture"
+        )
+        if case == "unexpected-terminating":
+            old_pod["spec"]["containers"][0]["image"] = upgrade.OLD["prod"][0]
+        if case == "terminating-owner":
+            old_pod["metadata"]["ownerReferences"][0]["uid"] = "unrelated"
+        if case == "terminating-node":
+            old_pod["spec"]["nodeName"] = "foreign"
+        if case == "target-extra-active":
+            old_pod["metadata"].pop("deletionTimestamp")
+        pods.append(old_pod)
+        if case == "terminating-excess":
+            for j in range(2):
+                extra = json.loads(json.dumps(old_pod))
+                extra["metadata"].update(name=f"extra-{j}", uid=f"extra-{j}")
+                pods.append(extra)
+    if case in ("target-terminating", "target-extra-active"):
+        dep["spec"]["template"]["spec"]["containers"][0]["image"] = upgrade.PIN
+        for pod in pods[:2]:
+            pod["spec"]["containers"][0]["image"] = upgrade.PIN
+            pod["status"]["containerStatuses"][0]["imageID"] = upgrade.NEW_ARM
     if case == "pending":
         history.append({"revision": 3, "status": "pending-upgrade", "chart": release["chart"]})
     objects = {
@@ -389,10 +444,45 @@ def test_snapshot_qualification_is_fail_closed(monkeypatch, tmp_path, case):
     monkeypatch.setattr(c, "kube", lambda *args: "fixture-pod")
     monkeypatch.setattr(c, "edge", lambda pods: None)
     monkeypatch.setattr(c, "endpoints", lambda: upgrade.HOSTS["staging"])
-    if case == "good":
+    if case in ("good", "index"):
         state = c.snapshot((upgrade.OLD["staging"][0],), upgrade.OLD["staging"][1])
         assert state["surgeNode"] == "sugarkube5"
         assert len(state["pods"]) == 2
+        assert state["pods"][0]["imageIDKind"] == (
+            "verified-index" if case == "index" else "arm64-manifest"
+        )
+    elif case == "terminating":
+        with pytest.raises(upgrade.PendingTermination):
+            c.snapshot(
+                (upgrade.OLD["staging"][0],),
+                upgrade.OLD["staging"][1],
+                previous_image=upgrade.OLD["staging"][0],
+            )
+        with pytest.raises(upgrade.Stop, match="unexpected terminating"):
+            c.snapshot((upgrade.OLD["staging"][0],), upgrade.OLD["staging"][1])
+    elif case in (
+        "unexpected-terminating",
+        "terminating-owner",
+        "terminating-node",
+        "terminating-excess",
+    ):
+        with pytest.raises(upgrade.Stop, match="unexpected (excess )?terminating"):
+            c.snapshot(
+                (upgrade.OLD["staging"][0],),
+                upgrade.OLD["staging"][1],
+                previous_image=upgrade.OLD["staging"][0],
+            )
+    elif case == "target-terminating":
+        with pytest.raises(upgrade.PendingTermination):
+            c.snapshot((upgrade.PIN,), upgrade.NEW_ARM, previous_image=upgrade.OLD["staging"][0])
+        pods.pop()
+        state = c.snapshot(
+            (upgrade.PIN,), upgrade.NEW_ARM, previous_image=upgrade.OLD["staging"][0]
+        )
+        assert all(p["imageID"] == upgrade.NEW_ARM for p in state["pods"])
+    elif case == "target-extra-active":
+        with pytest.raises(upgrade.Stop, match="two nonterminating"):
+            c.snapshot((upgrade.PIN,), upgrade.NEW_ARM, previous_image=upgrade.OLD["staging"][0])
     else:
         with pytest.raises(upgrade.Stop):
             c.snapshot((upgrade.OLD["staging"][0],), upgrade.OLD["staging"][1])
@@ -430,7 +520,7 @@ def test_rollback_requires_second_explicit_emergency_approval(monkeypatch, tmp_p
         def __init__(self, env, config):
             self.config = str(config)
 
-        def snapshot(self, allowed, image_id):
+        def snapshot(self, allowed, image_id, previous_image=None):
             assert allowed == (upgrade.PIN,)
             assert image_id == upgrade.NEW_ARM
             return state
@@ -759,7 +849,22 @@ def test_watch_missing_timestamp_is_pending_not_claimed_healthy():
     assert upgrade.watch_healthy(rows, ages, {"a", "b"}, 1, timestamp) == {"a"}
 
 
-@pytest.mark.parametrize("case", ["good", "owner", "image", "digest", "count", "node", "edge"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "good",
+        "index",
+        "owner",
+        "image",
+        "digest",
+        "count",
+        "node",
+        "edge",
+        "terminating",
+        "extra-active",
+        "pending-node",
+    ],
+)
 def test_actual_watch_observes_old_new_and_pending_connector(monkeypatch, tmp_path, case):
     config = tmp_path / "fixture-config"
     config.touch()
@@ -799,6 +904,11 @@ def test_actual_watch_observes_old_new_and_pending_connector(monkeypatch, tmp_pa
     rs = {"metadata": {"uid": "rs-uid", "ownerReferences": [owner]}}
     if case == "owner":
         pods[0]["metadata"]["ownerReferences"][0]["uid"] = "unrelated"
+    if case == "index":
+        pods[0]["status"]["containerStatuses"][0]["imageID"] = old.split("@")[1]
+        pods[1]["status"]["containerStatuses"][0]["imageID"] = upgrade.PIN.split("@")[1]
+    if case == "terminating":
+        pods[3]["spec"]["containers"][0]["image"] = upgrade.PIN
     if case == "image":
         pods[1]["spec"]["containers"][0]["image"] = "unapproved:latest"
     if case == "digest":
@@ -807,6 +917,12 @@ def test_actual_watch_observes_old_new_and_pending_connector(monkeypatch, tmp_pa
         pods[1]["metadata"]["deletionTimestamp"] = "fixture"
     if case == "node":
         pods[1]["spec"]["nodeName"] = "unapproved-node"
+    if case == "pending-node":
+        pods[2]["spec"]["nodeName"] = "unapproved-node"
+    if case == "extra-active":
+        extra = json.loads(json.dumps(pods[2]))
+        extra["metadata"].update(name="extra", uid="extra")
+        pods.append(extra)
 
     monkeypatch.setattr(c, "get", lambda kind, *args: {"items": pods if kind == "pods" else [rs]})
     timestamp = upgrade.now().timestamp()
@@ -831,18 +947,21 @@ def test_actual_watch_observes_old_new_and_pending_connector(monkeypatch, tmp_pa
 
     monkeypatch.setattr(c, "metric", metric)
     monkeypatch.setattr(c, "endpoints", lambda: [{"host": "fixture", "status": 200}])
-    if case == "good":
+    if case in ("good", "index"):
         observed = c.watch({"uid": "deployment-uid"}, old, old_arm, upgrade.PIN, upgrade.NEW_ARM)
         assert {p["name"] for p in observed["pods"]} == {"old", "new"}
         assert observed["healthyEdgePods"] == ["old"]
         assert observed["pendingEdgePods"] == ["new"]
         assert observed["routes"] == [{"host": "fixture", "status": 200}]
+        assert {p["imageIDKind"] for p in observed["pods"]} == (
+            {"verified-index"} if case == "index" else {"arm64-manifest"}
+        )
     else:
         with pytest.raises(upgrade.Stop):
             c.watch({"uid": "deployment-uid"}, old, old_arm, upgrade.PIN, upgrade.NEW_ARM)
 
 
-@pytest.mark.parametrize("case", ["success", "deadline", "replacement", "stall"])
+@pytest.mark.parametrize("case", ["success", "termination", "deadline", "replacement", "stall"])
 def test_apply_observes_rollout_and_only_writes_completion_on_success(monkeypatch, tmp_path, case):
     """Exercise the full CLI control flow, using a command-free simulated cluster."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -879,11 +998,14 @@ def test_apply_observes_rollout_and_only_writes_completion_on_success(monkeypatc
         def __init__(self, env, config):
             self.config = config
 
-        def snapshot(self, allowed, image_id):
+        def snapshot(self, allowed, image_id, previous_image=None):
             if allowed == (upgrade.PIN,):
                 type(self).snapshots += 1
+                assert previous_image == upgrade.OLD["staging"][0]
                 if self.snapshots == 1 and case == "success":
                     raise upgrade.PendingMetrics("synthetic scrape pending")
+                if self.snapshots == 1 and case == "termination":
+                    raise upgrade.PendingTermination("synthetic previous pod deleting")
                 return after
             return before
 
@@ -931,11 +1053,13 @@ def test_apply_observes_rollout_and_only_writes_completion_on_success(monkeypatc
         (now[0] + dt.timedelta(minutes=15)).isoformat(),
     ]
     monkeypatch.setattr("sys.argv", args)
-    if case == "success":
+    if case in ("success", "termination"):
         upgrade.main()
         assert json.loads(Path(str(plan_path) + ".complete").read_text())["after"] == after
-        assert FakeCluster.reads == 3 and FakeCluster.snapshots == 2
-        assert len(list(upgrade.attempt_directory().glob("*.observation-*.json"))) == 3
+        assert FakeCluster.reads == (3 if case == "success" else 2) and FakeCluster.snapshots == 2
+        assert len(list(upgrade.attempt_directory().glob("*.observation-*.json"))) == (
+            3 if case == "success" else 2
+        )
     else:
         with pytest.raises(upgrade.Stop):
             upgrade.main()
@@ -972,3 +1096,20 @@ def test_cli_stop_is_local_and_does_not_print_raw_values(monkeypatch, tmp_path, 
     captured = capsys.readouterr()
     assert "STOP:" in captured.err
     assert "invalid-fixture" not in captured.err
+
+
+@pytest.mark.parametrize(
+    "arm,index",
+    [
+        (upgrade.NEW_ARM, upgrade.PIN.split("@")[1]),
+        (upgrade.OLD["staging"][1], upgrade.OLD["staging"][0].split("@")[1]),
+        (upgrade.OLD["prod"][1], upgrade.OLD["prod"][0].split("@")[1]),
+    ],
+)
+def test_verified_runtime_kind_accepts_only_index_and_manifest(arm, index):
+    assert upgrade.verified_runtime_kind(arm, arm) == "arm64-manifest"
+    assert upgrade.verified_runtime_kind(index, arm) == "verified-index"
+    with pytest.raises(upgrade.Stop):
+        upgrade.verified_runtime_kind("sha256:" + "9" * 64, arm)
+    with pytest.raises(upgrade.Stop):
+        upgrade.verified_runtime_kind(index, "sha256:" + "8" * 64)
