@@ -630,3 +630,345 @@ def test_rolling_metrics_never_mask_fresh_unhealthy_connector(case):
     else:
         with pytest.raises(upgrade.Stop):
             upgrade.watch_healthy(rows, ages, names, 1, timestamp)
+
+
+def test_exact_kubectl_helm_and_patch_argv_and_redacted_failure(monkeypatch, tmp_path):
+    """Execute real transport wrappers with an in-process subprocess recorder."""
+    import subprocess
+
+    config = tmp_path / "test-kubeconfig"
+    config.touch()
+    cluster = upgrade.Cluster("staging", config)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        assert kwargs == {"capture_output": True, "text": True, "timeout": 30, "check": False}
+        if argv[-1] == "invalid-fixture":
+            return subprocess.CompletedProcess(argv, 1, "private-fixture", "private-fixture")
+        if "patch" in argv:
+            return subprocess.CompletedProcess(argv, 0, "deployment.apps/cloudflare-tunnel", "")
+        return subprocess.CompletedProcess(argv, 0, '{"fixture": true}', "")
+
+    monkeypatch.setattr(upgrade.subprocess, "run", run)
+    assert cluster.get("nodes") == {"fixture": True}
+    assert calls[0] == [
+        "kubectl",
+        "--kubeconfig",
+        str(config),
+        "--context",
+        "sugar-staging",
+        "--request-timeout=20s",
+        "get",
+        "nodes",
+        "-o",
+        "json",
+    ]
+    assert cluster.helm("list", "-A") == {"fixture": True}
+    assert calls[1] == [
+        "helm",
+        "--kubeconfig",
+        str(config),
+        "--kube-context",
+        "sugar-staging",
+        "list",
+        "-A",
+        "-o",
+        "json",
+    ]
+    snapshot = upgrade.deployment_guard(deployment(), (upgrade.OLD["staging"][0],))
+    operations = upgrade.patch_operations(snapshot, upgrade.PIN)
+    cluster.patch(operations)
+    assert calls[2][-10:] == [
+        "-n",
+        upgrade.NS,
+        "patch",
+        "deployment",
+        upgrade.NAME,
+        "--type=json",
+        "--patch",
+        json.dumps(operations),
+        "-o",
+        "name",
+    ]
+    assert sum("patch" in command for command in calls) == 1
+    with pytest.raises(upgrade.Stop, match="no raw output retained") as exc:
+        upgrade.command(["fixture", "invalid-fixture"])
+    assert "private-fixture" not in str(exc.value)
+
+
+def test_private_attempt_registry_uses_actual_owner_permissions(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    directory = upgrade.attempt_directory()
+    assert directory.stat().st_uid == upgrade.os.getuid()
+    assert directory.stat().st_mode & 0o777 == 0o700
+    assert upgrade.attempt_directory() == directory
+    directory.chmod(0o755)
+    with pytest.raises(upgrade.Stop, match="not owner-private"):
+        upgrade.attempt_directory()
+
+
+def test_route_checks_cover_exact_hosts_and_do_not_follow_redirects(monkeypatch, tmp_path):
+    config = tmp_path / "fixture-config"
+    config.touch()
+    cluster = upgrade.Cluster("staging", config)
+    calls = []
+
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class Opener:
+        def open(self, url, timeout):
+            assert timeout == 8
+            calls.append(url)
+            return Response()
+
+    def build_opener(handler_class):
+        handler = handler_class()
+        assert handler.redirect_request(None, None, 302, "fixture", {}, "https://bad.test") is None
+        return Opener()
+
+    monkeypatch.setattr(upgrade.urllib.request, "build_opener", build_opener)
+    receipts = cluster.endpoints()
+    assert len(receipts) == 18 and len(calls) == 18
+    assert {r["host"] for r in receipts} == set(upgrade.HOSTS["staging"])
+    assert {r["path"] for r in receipts if r["host"].startswith("v3-3-")} == {
+        "/healthz",
+        "/config.json",
+        "/play",
+    }
+    assert all(r["status"] == 200 for r in receipts)
+    Response.status = 302
+    with pytest.raises(upgrade.Stop, match="route unhealthy"):
+        cluster.endpoints()
+
+
+def test_watch_missing_timestamp_is_pending_not_claimed_healthy():
+    timestamp = upgrade.now().timestamp()
+    rows = [
+        {"metric": {"pod": "a"}, "value": [timestamp, "1"]},
+        {"metric": {"pod": "b"}, "value": [timestamp, "1"]},
+    ]
+    ages = [{"metric": {"pod": "a"}, "value": [timestamp, timestamp - 5]}]
+    assert upgrade.watch_healthy(rows, ages, {"a", "b"}, 1, timestamp) == {"a"}
+
+
+@pytest.mark.parametrize("case", ["good", "owner", "image", "digest", "count", "node", "edge"])
+def test_actual_watch_observes_old_new_and_pending_connector(monkeypatch, tmp_path, case):
+    config = tmp_path / "fixture-config"
+    config.touch()
+    c = upgrade.Cluster("staging", config)
+    old, old_arm = upgrade.OLD["staging"]
+    owner = {
+        "uid": "deployment-uid",
+        "controller": True,
+        "kind": "Deployment",
+        "name": upgrade.NAME,
+    }
+
+    def pod(name, node, image, arm, is_ready=True, terminating=False):
+        meta = {
+            "name": name,
+            "uid": name + "-uid",
+            "ownerReferences": [{"uid": "rs-uid", "controller": True}],
+        }
+        if terminating:
+            meta["deletionTimestamp"] = "fixture-time"
+        return {
+            "metadata": meta,
+            "spec": {"nodeName": node, "containers": [{"image": image}]},
+            "status": {
+                "phase": "Running" if is_ready else "Pending",
+                "conditions": [{"type": "Ready", "status": "True" if is_ready else "False"}],
+                "containerStatuses": [{"ready": is_ready, "imageID": arm}],
+            },
+        }
+
+    pods = [
+        pod("old", "sugarkube3", old, old_arm),
+        pod("new", "sugarkube4", upgrade.PIN, upgrade.NEW_ARM),
+        pod("starting", "sugarkube5", upgrade.PIN, upgrade.NEW_ARM, is_ready=False),
+        pod("terminating", "sugarkube5", old, old_arm, terminating=True),
+    ]
+    rs = {"metadata": {"uid": "rs-uid", "ownerReferences": [owner]}}
+    if case == "owner":
+        pods[0]["metadata"]["ownerReferences"][0]["uid"] = "unrelated"
+    if case == "image":
+        pods[1]["spec"]["containers"][0]["image"] = "unapproved:latest"
+    if case == "digest":
+        pods[1]["status"]["containerStatuses"][0]["imageID"] = "sha256:" + "1" * 64
+    if case == "count":
+        pods[1]["metadata"]["deletionTimestamp"] = "fixture"
+    if case == "node":
+        pods[1]["spec"]["nodeName"] = "unapproved-node"
+
+    monkeypatch.setattr(c, "get", lambda kind, *args: {"items": pods if kind == "pods" else [rs]})
+    timestamp = upgrade.now().timestamp()
+
+    def metric(query):
+        if case == "edge":
+            return []
+        # New connector is Ready, but its Prometheus scrape has not arrived.
+        return [
+            {
+                "metric": {"pod": "old"},
+                "value": [
+                    timestamp,
+                    (
+                        timestamp - 5
+                        if query.startswith("timestamp(")
+                        else "1" if query.startswith("up{") else "4"
+                    ),
+                ],
+            }
+        ]
+
+    monkeypatch.setattr(c, "metric", metric)
+    monkeypatch.setattr(c, "endpoints", lambda: [{"host": "fixture", "status": 200}])
+    if case == "good":
+        observed = c.watch({"uid": "deployment-uid"}, old, old_arm, upgrade.PIN, upgrade.NEW_ARM)
+        assert {p["name"] for p in observed["pods"]} == {"old", "new"}
+        assert observed["healthyEdgePods"] == ["old"]
+        assert observed["pendingEdgePods"] == ["new"]
+        assert observed["routes"] == [{"host": "fixture", "status": 200}]
+    else:
+        with pytest.raises(upgrade.Stop):
+            c.watch({"uid": "deployment-uid"}, old, old_arm, upgrade.PIN, upgrade.NEW_ARM)
+
+
+@pytest.mark.parametrize("case", ["success", "deadline", "replacement", "stall"])
+def test_apply_observes_rollout_and_only_writes_completion_on_success(monkeypatch, tmp_path, case):
+    """Exercise the full CLI control flow, using a command-free simulated cluster."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    now = [dt.datetime(2027, 1, 1, 7, 0, tzinfo=dt.timezone.utc)]
+    monkeypatch.setattr(upgrade, "now", lambda: now[0])
+    monkeypatch.setattr(
+        upgrade.time,
+        "sleep",
+        lambda seconds: now.__setitem__(0, now[0] + dt.timedelta(seconds=seconds)),
+    )
+    plan_path = tmp_path / "plan"
+    config = tmp_path / "fixture-kubeconfig"
+    config.touch()
+    old = deployment()
+    before = {
+        "deployment": upgrade.deployment_guard(old, (upgrade.OLD["staging"][0],)),
+        "release": {"revision": "2", "chart": "cloudflare-tunnel-0.3.2"},
+        "nodeUIDs": [["sugarkube3", "node-fixture"]],
+    }
+    new = json.loads(json.dumps(old))
+    new["metadata"].update(generation=4, resourceVersion="9")
+    new["spec"]["template"]["spec"]["containers"][0]["image"] = upgrade.PIN
+    new["status"].update(observedGeneration=4)
+    after = {**before, "deployment": upgrade.deployment_guard(new, (upgrade.PIN,))}
+    if case == "replacement":
+        after["deployment"]["uid"] = "different-deployment"
+
+    class FakeCluster:
+        context = "sugar-staging"
+        patches = []
+        reads = 0
+        snapshots = 0
+
+        def __init__(self, env, config):
+            self.config = config
+
+        def snapshot(self, allowed, image_id):
+            if allowed == (upgrade.PIN,):
+                type(self).snapshots += 1
+                if self.snapshots == 1 and case == "success":
+                    raise upgrade.PendingMetrics("synthetic scrape pending")
+                return after
+            return before
+
+        def patch(self, operations):
+            self.patches.append(operations)
+            if case == "stall":
+                # Accepted mutation, but the owner window already expired.
+                now[0] += dt.timedelta(minutes=16)
+
+        def get(self, *args):
+            type(self).reads += 1
+            dep = json.loads(json.dumps(new))
+            if self.reads == 1 and case == "success":
+                dep["status"]["updatedReplicas"] = 1
+            return dep
+
+        def watch(self, state, *args):
+            if case == "deadline":
+                now[0] += dt.timedelta(minutes=6)
+            return {"pods": [], "healthyEdgePods": [], "pendingEdgePods": [], "routes": []}
+
+    monkeypatch.setattr(upgrade, "Cluster", FakeCluster)
+    base = [
+        "--env",
+        "staging",
+        "--kubeconfig",
+        str(config),
+        "--plan",
+        str(plan_path),
+        "--prerequisite-sha256",
+        "a" * 64,
+        "--approved-hosts",
+        ",".join(upgrade.HOSTS["staging"]),
+    ]
+    monkeypatch.setattr("sys.argv", ["upgrade", "plan", *base])
+    upgrade.main()
+    plan = json.loads(plan_path.read_text())
+    args = [
+        "upgrade",
+        "apply",
+        *base,
+        "--confirm",
+        upgrade.digest(plan),
+        "--window-end",
+        (now[0] + dt.timedelta(minutes=15)).isoformat(),
+    ]
+    monkeypatch.setattr("sys.argv", args)
+    if case == "success":
+        upgrade.main()
+        assert json.loads(Path(str(plan_path) + ".complete").read_text())["after"] == after
+        assert FakeCluster.reads == 3 and FakeCluster.snapshots == 2
+        assert len(list(upgrade.attempt_directory().glob("*.observation-*.json"))) == 3
+    else:
+        with pytest.raises(upgrade.Stop):
+            upgrade.main()
+        assert not Path(str(plan_path) + ".complete").exists()
+    assert len(FakeCluster.patches) == 1
+    assert upgrade.attempt_path(plan).is_file()
+
+
+def test_cli_stop_is_local_and_does_not_print_raw_values(monkeypatch, tmp_path, capsys):
+    import runpy
+
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "upgrade",
+            "plan",
+            "--env",
+            "staging",
+            "--kubeconfig",
+            str(tmp_path / "nonexistent"),
+            "--plan",
+            str(tmp_path / "plan"),
+            "--prerequisite-sha256",
+            "invalid-fixture",
+            "--approved-hosts",
+            ",".join(upgrade.HOSTS["staging"]),
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        runpy.run_path(
+            str(ROOT / "scripts/cloudflare_tunnel_image_upgrade.py"), run_name="__main__"
+        )
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert "STOP:" in captured.err
+    assert "invalid-fixture" not in captured.err
