@@ -581,9 +581,38 @@ def test_select_staging_cli_preserves_legacy_explicit_contract(tmp_path, monkeyp
     assert module.main() == 0
     assert capsys.readouterr().out == f"{config}\n"
     for argv in (["cluster_identity.py", "select-staging", "--env", "prod"],
+                 ["cluster_identity.py", "select-staging", "--env", ""],
+                 ["cluster_identity.py", "select-staging", "--env="],
                  ["cluster_identity.py", "detect"], ["cluster_identity.py", "assert"]):
         monkeypatch.setattr(module.sys, "argv", argv)
         with pytest.raises(SystemExit) as error:
             module.main()
         assert error.value.code == 2
     assert len(calls) == 2
+
+
+def test_legacy_explicit_empty_env_retains_behavior(tmp_path, monkeypatch, capsys):
+    module = _module()
+    config, _ = _staging_file(tmp_path, monkeypatch)
+    calls = []
+
+    def fake_load(kubeconfig, requested):
+        calls.append((kubeconfig, requested))
+        return 0, "staging"
+
+    monkeypatch.setattr(module, "load_identity", fake_load)
+    monkeypatch.setattr(module, "safe_info", lambda _: ("sugar-staging", "synthetic"))
+    monkeypatch.setattr(
+        module.sys, "argv",
+        ["cluster_identity.py", "detect", "--kubeconfig", str(config), "--env", ""],
+    )
+    assert module.main() == 0
+    assert calls == [(str(config), None)]
+    assert "Environment: staging" in capsys.readouterr().out
+    monkeypatch.setattr(
+        module.sys, "argv",
+        ["cluster_identity.py", "assert", "--kubeconfig", str(config), "--env="],
+    )
+    assert module.main() == 1
+    assert "assert requires --env" in capsys.readouterr().err
+    assert calls == [(str(config), None)]

@@ -217,10 +217,10 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["detect", "assert", "select-staging"])
     parser.add_argument("--kubeconfig")
-    parser.add_argument("--env", default="")
+    parser.add_argument("--env")
     args = parser.parse_args()
     if args.command == "select-staging":
-        if args.env:
+        if args.env is not None:
             parser.error("select-staging does not accept --env")
         return select_staging(args.kubeconfig)
     if args.kubeconfig is None:
