@@ -11,9 +11,12 @@ operator workstation with the `just`, `flux`, `kubectl`, `rg` (ripgrep), and `so
 2. Copy `docs/k3s/config-examples/server-first.yaml` to `/etc/rancher/k3s/config.yaml` and
    replace the placeholder values:
    - `token`: shared bootstrap token for all servers.
-   - `tls-san`: include the kube-vip IP and any management hostnames for the chosen environment.
-   - `kube-vip`: confirm the VIP matches `clusters/<env>/patches/kube-vip-values.yaml` so that the
-     join configuration aligns with the Flux-managed manifest.
+   - `tls-san`: include the planned kube-vip IP and any management hostnames for the chosen
+     environment; a configured SAN does not establish address ownership or reachability.
+   - `kube-vip`: confirm the planned VIP matches `clusters/<env>/patches/kube-vip-values.yaml`.
+     Join through the verified ready first server until the separately installed shared
+     endpoint is qualified (or a separately provisioned registration endpoint is already
+     verified to reach the same ready API with valid TLS).
    - `etcd-snapshot-*`: leave the defaults in place for the built-in schedule and retention.
    - `#etcd-s3-*`: uncomment and populate the S3-compatible endpoint, bucket, and credentials once
      remote snapshot archiving is available.
@@ -51,8 +54,10 @@ operator workstation with the `just`, `flux`, `kubectl`, `rg` (ripgrep), and `so
 Follow the [wired DHCP and mDNS three-server quickstart](raspi_cluster_setup.md#happy-path-3-server-ha-cluster-in-two-runs)
 for normal cluster formation. Join the other two servers via the ready first
 server discovered on the selected environment's LAN, not a virtual IP that has
-not yet been installed. The registration address is optional; do not select an
-unqualified endpoint. Confirm all three original servers reach Ready and the
+not yet been installed. Leave `SUGARKUBE_API_REGADDR` unset on each Pi for
+normal fresh cluster formation; the separate optional registration endpoint
+requires independent intended API identity and TLS qualification. Confirm all
+three original servers reach Ready and the
 contacted API and its etcd dependency are ready.
 
 The example K3s YAML files are environment-adjusted starting points, not

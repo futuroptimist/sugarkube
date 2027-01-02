@@ -39,6 +39,12 @@ This is the single, end-to-end setup sequence. It favors the quickest path and l
 docs when needed. Run the bring-up command **twice per node** (first pass applies system tweaks
 and reboots, second pass bootstraps or joins k3s).
 
+For this fresh DHCP/mDNS sequence, leave `SUGARKUBE_API_REGADDR` unset on
+every Pi. Clear any inherited value from an earlier environment before running
+the bring-up commands (`unset SUGARKUBE_API_REGADDR`). The repository-managed
+kube-vip endpoint is installed and qualified separately after the three
+servers are ready; do not use its planned address to join these servers.
+
 1. **Grab the latest Pi image artifact:** Download `sugarkube-img` from the
    [pi-image workflow runs][pi-image-workflow].
    The artifact contains `sugarkube.img.xz` inside the zip. If you prefer CLI helpers, the
@@ -403,27 +409,35 @@ Copy the long `K10…` string to a safe place—you will export it on every join
 
 > **TLS SAN for mDNS**
 > The bootstrap step also writes `/etc/rancher/k3s/config.yaml.d/10-sugarkube-tls.yaml`
-> so the API certificate covers `sugarkube0.local`. Set `SUGARKUBE_API_REGADDR`
-> before running `just up` if you advertise a VIP or load balancer—the address is
-> added as an extra SAN to avoid TLS warnings when joining via that endpoint.
+> so the API certificate covers `sugarkube0.local`. A configured registration
+> address can add a TLS SAN, but it also changes the server and agent join
+> endpoint. Do not use `SUGARKUBE_API_REGADDR` just to reserve a future SAN.
 
-### Registration address (optional)
+### Registration address (optional, separately qualified endpoint)
 
-Multi-node clusters often sit behind a stable virtual IP or external load balancer.
-Export `SUGARKUBE_API_REGADDR` before running `just up` so every join command uses
-that address instead of whichever `.local` host happens to be the leader at the
-moment.
+The normal fresh DHCP/mDNS cluster formation above requires no registration
+address. Keep `SUGARKUBE_API_REGADDR` unset on every Pi; the planned
+repository-managed kube-vip address is not available as a join endpoint yet.
+
+A separately provisioned external load balancer or independent registration
+endpoint can be used only when its address is already established and, before
+joining another node, independently verified to reach the intended ready
+cluster API with the expected cluster identity and valid TLS certificate/SAN.
+Qualify those prerequisites first; use the actual approved endpoint, not this
+example, then set the variable on the nodes joining through it:
 
 ```bash
-# kube-vip advertising 10.99.0.5 on the control-plane VLAN
-export SUGARKUBE_API_REGADDR="10.99.0.5"
-
-# or an external load balancer DNS name
+# Example only: independently provisioned and qualified external load balancer
 export SUGARKUBE_API_REGADDR="api.sugar.example"
 ```
 
-Nodes still discover each other via mDNS, but the registration address is used for
-`--server` URLs and `K3S_URL` so both servers and agents join through the VIP/LB.
+Nodes still discover each other via mDNS, but a configured registration address
+is used for `--server` URLs and `K3S_URL` for servers and agents. It does not
+install an endpoint or prove it is reachable. Follow the
+[canonical environment-scoped runbook](runbook.md#3-plan-the-environment-specific-virtual-ip)
+for planning and qualifying the repository-managed kube-vip endpoint after
+the three-server control plane is ready. If the endpoint is unqualified, stop
+using it for joins; do not substitute a different cluster or bypass TLS.
 
 ### Remaining control-plane peers or agents
 

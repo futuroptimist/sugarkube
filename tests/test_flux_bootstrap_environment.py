@@ -154,6 +154,33 @@ def test_stdin_consumer_waits_for_producer_before_first_state_read(tmp_path, mon
     assert state["secret_exists"] is True
 
 
+def test_fresh_bootstrap_docs_do_not_select_unqualified_registration_endpoint():
+    quickstart = (ROOT / "docs/raspi_cluster_setup.md").read_text()
+    happy_path = quickstart.split("## Happy path: 3-server HA cluster in two runs", 1)[1]
+    happy_path = happy_path.split("## Happy path: 3-server dev cluster in two runs", 1)[0]
+    assert "unset SUGARKUBE_API_REGADDR" in happy_path
+    assert "export SUGARKUBE_API_REGADDR=" not in happy_path
+    registration = quickstart.split(
+        "### Registration address (optional, separately qualified endpoint)", 1
+    )[1].split("### Remaining control-plane peers or agents", 1)[0]
+    assert "Keep `SUGARKUBE_API_REGADDR` unset" in registration
+    assert "intended ready" in registration
+    assert "cluster identity and valid TLS certificate/SAN" in registration
+    assert "after" in registration and "three-server control plane is ready" in registration
+    assert "10.99.0.5" not in registration
+    exports = [
+        line
+        for line in registration.splitlines()
+        if line.startswith("export SUGARKUBE_API_REGADDR=")
+    ]
+    assert exports == ['export SUGARKUBE_API_REGADDR="api.sugar.example"']
+    join_example = yaml.safe_load((ROOT / "docs/k3s/config-examples/server-join.yaml").read_text())
+    assert join_example["server"] == "https://first-server.example.invalid:6443"
+    assert join_example["tls-san"]  # planned SANs do not become join targets
+    runbook = (ROOT / "docs/runbook.md").read_text()
+    assert "Leave `SUGARKUBE_API_REGADDR` unset on each Pi" in runbook
+
+
 @pytest.mark.parametrize("secret_exists", [True, False])
 def test_secret_apply_is_distinct_from_sync_and_preserves_existing_secret(harness, secret_exists):
     repo, run = harness
