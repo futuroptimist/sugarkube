@@ -401,3 +401,350 @@ def test_cluster_identity_in_process_argument_validation(monkeypatch, capsys) ->
     )
     assert module.main() == 1
     assert "env must be one of" in capsys.readouterr().err
+
+
+# Staging operator selection uses only an existing explicit file and two
+# read-only kubectl calls. No real kubeconfig, network, or mutation in fixtures.
+def _staging_file(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    kube = home / ".kube"
+    kube.mkdir()
+    config = kube / "config-sugarkube-staging"
+    config.write_text("synthetic-staging-fixture\n")
+    default = kube / "config"
+    default.write_text("synthetic-other-context\n")
+    monkeypatch.setenv("KUBECONFIG", str(default))
+    return config, default
+
+
+def _exact_staging_nodes():
+    return _nodes(*((f"sugarkube{i}", "staging", "sugar") for i in (3, 4, 5)))
+
+
+def _staging_transport(module, monkeypatch, *, context=None, response=None, drift=None):
+    calls = []
+
+    def fake_run(kubeconfig, args, **kwargs):
+        calls.append((kubeconfig, args, kwargs))
+        if args == ["config", "current-context"]:
+            result = context if context is not None else _completed("sugar-staging\n")
+        else:
+            assert args == ["--context", "sugar-staging", "--request-timeout=10s",
+                            "get", "nodes", "-o", "json"]
+            result = response if response is not None else _completed(_exact_staging_nodes())
+        if drift is not None:
+            drift(len(calls))
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    monkeypatch.setattr(module, "run_staging_kubectl", fake_run)
+    return calls
+
+
+def test_select_staging_pinned_default_and_override(tmp_path, monkeypatch, capsys):
+    module = _module()
+    config, ambient = _staging_file(tmp_path, monkeypatch)
+    calls = _staging_transport(module, monkeypatch)
+    override = tmp_path / "alternate staging"
+    override.write_text("synthetic-explicit-fixture\n")
+    for explicit, expected in ((None, config), (str(override), override)):
+        before = [p.read_bytes() for p in (config, ambient, override)]
+        assert module.select_staging(explicit) == 0
+        assert capsys.readouterr().out == f"{expected}\n"
+        assert [p.read_bytes() for p in (config, ambient, override)] == before
+        assert calls[-2:] == [
+            (str(expected), ["config", "current-context"],
+             {"timeout": 10, "stdout_limit": 1024}),
+            (str(expected), ["--context", "sugar-staging", "--request-timeout=10s",
+                             "get", "nodes", "-o", "json"],
+             {"timeout": 15, "stdout_limit": 2_000_000}),
+        ]
+    assert len(calls) == 4
+
+
+def test_select_staging_refuses_missing_nonregular_or_ambiguous_file(tmp_path, monkeypatch, capsys):
+    module = _module()
+    config, ambient = _staging_file(tmp_path, monkeypatch)
+    calls = _staging_transport(module, monkeypatch)
+    alias = tmp_path / "alias"
+    alias.symlink_to(config)
+    alias_dir = tmp_path / "alias-dir"
+    alias_dir.symlink_to(config.parent, target_is_directory=True)
+    empty = tmp_path / "empty"
+    empty.touch()
+    fifo = tmp_path / "fifo"
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(fifo)
+    for explicit in ("", str(alias), str(alias_dir / config.name), str(tmp_path), str(empty),
+                     str(fifo), str(tmp_path / "missing"), str(tmp_path / "../other"),
+                     str(tmp_path / "line\nbreak")):
+        assert module.select_staging(explicit) == 1
+        assert capsys.readouterr().out == ""
+    config.unlink()
+    assert module.select_staging(None) == 1
+    assert ambient.exists()
+    assert calls == []
+
+
+def test_select_staging_context_and_transport_refusals(tmp_path, monkeypatch, capsys):
+    module = _module()
+    config, _ = _staging_file(tmp_path, monkeypatch)
+    for result in (_completed("sugar-prod"), _completed("secret-endpoint", 1, "secret-stderr"),
+                   subprocess.TimeoutExpired(["kubectl"], 10), OSError("secret-path"),
+                   module.StagingOutputLimit()):
+        calls = _staging_transport(module, monkeypatch, context=result)
+        assert module.select_staging(str(config)) == 1
+        output = capsys.readouterr()
+        assert not output.out and "secret" not in output.err and len(calls) == 1
+    for result in (_completed("secret-payload", 1, "secret-stderr"),
+                   module.StagingOutputLimit(), subprocess.TimeoutExpired(["kubectl"], 15)):
+        calls = _staging_transport(module, monkeypatch, response=result)
+        assert module.select_staging(str(config)) == 1
+        output = capsys.readouterr()
+        assert not output.out and "secret" not in output.err and len(calls) == 2
+
+
+def test_select_staging_get_failure_categories_are_redacted(tmp_path, monkeypatch, capsys):
+    module = _module()
+    config, _ = _staging_file(tmp_path, monkeypatch)
+    for raw, category in (
+        ("Unauthorized", "AUTH_STOP"), ("provide credentials", "AUTH_STOP"),
+        ("Forbidden", "RBAC_STOP"), ("bad certificate", "TLS_STOP"),
+        ("x509", "TLS_STOP"), ("TLS handshake", "TLS_STOP"),
+        ("no such host", "DNS_STOP"), ("server misbehaving", "DNS_STOP"),
+        ("connection refused", "TCP_REFUSED"), ("i/o timeout", "TIMEOUT"),
+        ("context deadline exceeded", "TIMEOUT"), ("no route to host", "ROUTE_STOP"),
+        ("network is unreachable", "ROUTE_STOP"), ("something else", "OTHER_READ_STOP"),
+    ):
+        calls = _staging_transport(module, monkeypatch, response=_completed(
+            "private-payload", 1, f"{raw}: private-endpoint-and-credential"))
+        assert module.select_staging(str(config)) == 1
+        output = capsys.readouterr()
+        assert not output.out
+        assert output.err == f"ERROR: staging selection stopped: node GET: {category}\n"
+        assert len(calls) == 2
+    for result, category in (
+        (subprocess.TimeoutExpired(["private-argv"], 15), "TIMEOUT"),
+        (OSError("private-argv"), "LOCAL_EXEC_STOP"),
+        (module.StagingOutputLimit(), "OUTPUT_LIMIT_STOP"),
+    ):
+        calls = _staging_transport(module, monkeypatch, response=result)
+        assert module.select_staging(str(config)) == 1
+        output = capsys.readouterr()
+        assert not output.out
+        assert output.err == f"ERROR: staging selection stopped: node GET: {category}\n"
+        assert len(calls) == 2
+
+
+def test_select_staging_rejects_wrong_node_inventory_and_labels(tmp_path, monkeypatch, capsys):
+    module = _module()
+    config, _ = _staging_file(tmp_path, monkeypatch)
+    correct = [(f"sugarkube{i}", "staging", "sugar") for i in (3, 4, 5)]
+    wrong = [correct[:2], correct + [("sugarkube6", "staging", "sugar")],
+             [correct[0], correct[0], correct[2]],
+             [correct[0], correct[1], ("sugarkube0", "staging", "sugar")],
+             [correct[0], correct[1], ("sugarkube5", "prod", "sugar")],
+             [correct[0], correct[1], ("sugarkube5", "staging", "another-cluster")],
+             [correct[0], correct[1], ("sugarkube5", "int", "sugar")]]
+    payloads = [_nodes(*entries) for entries in wrong]
+    payloads += ["not-json", "{}", '{"items": null}', '{"items": [1,2,3]}',
+                 '{"items": [{"metadata":{"name":"sugarkube3","labels":null}},1,2]}']
+    for payload in payloads:
+        calls = _staging_transport(module, monkeypatch, response=_completed(payload))
+        assert module.select_staging(str(config)) == 1
+        output = capsys.readouterr()
+        assert not output.out and "Traceback" not in output.err and len(calls) == 2
+
+
+def test_select_staging_config_changes_stop_before_or_after_read(tmp_path, monkeypatch, capsys):
+    module = _module()
+    config, _ = _staging_file(tmp_path, monkeypatch)
+    for change_at in (1, 2):
+        def drift(call):
+            if call == change_at:
+                with config.open("a") as f:
+                    f.write("fixture drift\n")
+        calls = _staging_transport(module, monkeypatch, drift=drift)
+        assert module.select_staging(str(config)) == 1
+        output = capsys.readouterr()
+        assert not output.out and "changed during selection" in output.err
+        assert len(calls) == change_at
+
+
+def test_select_staging_cli_preserves_legacy_explicit_contract(tmp_path, monkeypatch, capsys):
+    import pytest
+
+    module = _module()
+    config, _ = _staging_file(tmp_path, monkeypatch)
+    calls = _staging_transport(module, monkeypatch)
+    monkeypatch.setattr(module.sys, "argv", ["cluster_identity.py", "select-staging"])
+    assert module.main() == 0
+    assert capsys.readouterr().out == f"{config}\n"
+    for argv in (["cluster_identity.py", "select-staging", "--env", "prod"],
+                 ["cluster_identity.py", "select-staging", "--env", ""],
+                 ["cluster_identity.py", "select-staging", "--env="],
+                 ["cluster_identity.py", "detect"], ["cluster_identity.py", "assert"]):
+        monkeypatch.setattr(module.sys, "argv", argv)
+        with pytest.raises(SystemExit) as error:
+            module.main()
+        assert error.value.code == 2
+    assert len(calls) == 2
+
+
+def test_legacy_explicit_empty_env_retains_behavior(tmp_path, monkeypatch, capsys):
+    module = _module()
+    config, _ = _staging_file(tmp_path, monkeypatch)
+    calls = []
+
+    def fake_load(kubeconfig, requested):
+        calls.append((kubeconfig, requested))
+        return 0, "staging"
+
+    monkeypatch.setattr(module, "load_identity", fake_load)
+    monkeypatch.setattr(module, "safe_info", lambda _: ("sugar-staging", "synthetic"))
+    monkeypatch.setattr(
+        module.sys, "argv",
+        ["cluster_identity.py", "detect", "--kubeconfig", str(config), "--env", ""],
+    )
+    assert module.main() == 0
+    assert calls == [(str(config), None)]
+    assert "Environment: staging" in capsys.readouterr().out
+    monkeypatch.setattr(
+        module.sys, "argv",
+        ["cluster_identity.py", "assert", "--kubeconfig", str(config), "--env="],
+    )
+    assert module.main() == 1
+    assert "assert requires --env" in capsys.readouterr().err
+    assert calls == [(str(config), None)]
+
+
+def _synthetic_staging_child(module, monkeypatch, script):
+    import sys
+
+    original = subprocess.Popen
+    launches = []
+
+    def launch(argv, **kwargs):
+        # Never execute the requested kubectl. Only run the local Python fixture.
+        assert argv[:2] == ["kubectl", "--kubeconfig"]
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        assert kwargs["stdout"] == kwargs["stderr"] == subprocess.PIPE
+        assert kwargs["bufsize"] == 0
+        assert kwargs["env"]["KUBECONFIG"] == argv[2]
+        fixture = script(argv) if callable(script) else script
+        child = original([sys.executable, "-I", "-B", "-c", fixture], **kwargs)
+        launches.append((argv, child))
+        return child
+
+    monkeypatch.setattr(module.subprocess, "Popen", launch)
+    return launches
+
+
+def test_bounded_staging_transport_preserves_explicit_argv(tmp_path, monkeypatch):
+    module = _module()
+    config, _ = _staging_file(tmp_path, monkeypatch)
+    launches = _synthetic_staging_child(
+        module, monkeypatch,
+        "import os; os.write(1,b'x'*16); os.write(2,b'y'*65536); raise SystemExit(7)",
+    )
+    args = ["--context", "sugar-staging", "--request-timeout=10s", "get", "nodes", "-o", "json"]
+    result = module.run_staging_kubectl(str(config), args, timeout=5, stdout_limit=16)
+    assert result.returncode == 7 and result.stdout == "x" * 16
+    assert result.stderr == "y" * 65_536
+    argv, child = launches[0]
+    assert argv == ["kubectl", "--kubeconfig", str(config), *args]
+    assert child.poll() == 7 and child.stdout.closed and child.stderr.closed
+
+
+def test_bounded_staging_transport_real_stdout_and_stderr_overflow(tmp_path, monkeypatch):
+    import pytest
+
+    module = _module()
+    config, _ = _staging_file(tmp_path, monkeypatch)
+    for script in (
+        "import os,time; os.write(1,b'x'*65536); time.sleep(30)",
+        "import os,time; os.write(2,b'y'*131072); time.sleep(30)",
+    ):
+        # Restore the original constructor between real-child fixtures.
+        with monkeypatch.context() as mp:
+            launches = _synthetic_staging_child(module, mp, script)
+            with pytest.raises(module.StagingOutputLimit):
+                module.run_staging_kubectl(str(config), ["get", "nodes"],
+                                           timeout=5, stdout_limit=16)
+            child = launches[0][1]
+            assert child.poll() is not None and child.stdout.closed and child.stderr.closed
+            assert len(launches) == 1
+
+
+def test_bounded_staging_transport_real_timeout_reaps_child(tmp_path, monkeypatch):
+    import time
+    import pytest
+
+    module = _module()
+    config, _ = _staging_file(tmp_path, monkeypatch)
+    for script in ("import time; time.sleep(30)",
+                   "import os,time; os.close(1); os.close(2); time.sleep(30)"):
+        with monkeypatch.context() as mp:
+            launches = _synthetic_staging_child(module, mp, script)
+            started = time.monotonic()
+            with pytest.raises(subprocess.TimeoutExpired):
+                module.run_staging_kubectl(str(config), ["get", "nodes"],
+                                           timeout=2, stdout_limit=16)
+            assert time.monotonic() - started < 4  # generous runner scheduling margin
+            child = launches[0][1]
+            assert child.poll() is not None and child.stdout.closed and child.stderr.closed
+
+
+def test_bounded_staging_transport_deadline_expiry_before_read(tmp_path, monkeypatch):
+    import pytest
+
+    module = _module()
+    config, _ = _staging_file(tmp_path, monkeypatch)
+    launches = _synthetic_staging_child(module, monkeypatch, "import time; time.sleep(30)")
+    # The read budget expires, but the reserved cleanup budget is still available.
+    values = iter((0.0, 1.5, 1.6))
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(values))
+    with pytest.raises(subprocess.TimeoutExpired):
+        module.run_staging_kubectl(str(config), ["get", "nodes"], timeout=2, stdout_limit=16)
+    child = launches[0][1]
+    assert child.poll() is not None and child.stdout.closed and child.stderr.closed
+
+
+def test_select_staging_actual_child_overflow_redacted(tmp_path, monkeypatch, capsys):
+    module = _module()
+    config, _ = _staging_file(tmp_path, monkeypatch)
+    for stream, size in ((1, 2_000_001), (2, 65_537)):
+        def script(argv):
+            if argv[-1] == "current-context":
+                return "import os; os.write(1,b'sugar-staging\\n')"
+            return f"import os,time; os.write({stream},b'x'*{size}); time.sleep(30)"
+
+        with monkeypatch.context() as mp:
+            launches = _synthetic_staging_child(module, mp, script)
+            assert module.select_staging(str(config)) == 1
+            output = capsys.readouterr()
+            assert output.out == ""
+            assert output.err == "ERROR: staging selection stopped: node GET: OUTPUT_LIMIT_STOP\n"
+            assert len(launches) == 2
+            assert all(child.poll() is not None and child.stdout.closed and child.stderr.closed
+                       for _, child in launches)
+
+
+def test_staging_unsupported_pipe_transport_stops_and_reaps(tmp_path, monkeypatch, capsys):
+    module = _module()
+    config, _ = _staging_file(tmp_path, monkeypatch)
+    launches = _synthetic_staging_child(module, monkeypatch, "import time; time.sleep(30)")
+
+    def unsupported():
+        raise OSError("private pipe error")
+
+    monkeypatch.setattr(module.selectors, "DefaultSelector", unsupported)
+    assert module.select_staging(str(config)) == 1
+    output = capsys.readouterr()
+    assert output.out == "" and "private" not in output.err
+    assert len(launches) == 1
+    child = launches[0][1]
+    assert child.poll() is not None and child.stdout.closed and child.stderr.closed
