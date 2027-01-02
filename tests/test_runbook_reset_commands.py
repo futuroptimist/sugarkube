@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 RUNBOOK = Path(__file__).resolve().parents[1] / "docs" / "runbook.md"
 
@@ -85,3 +86,21 @@ def test_s3_guide_defers_to_canonical_guarded_restore():
     assert "restart k3s on all nodes" not in text
     assert "about 14 days" in text
     assert "four weeks of history" not in text
+
+
+def test_s3_guide_changes_only_snapshot_settings_and_preserves_servicelb():
+    guide = RUNBOOK.parent / "k3s" / "etcd-s3-backups.md"
+    text = guide.read_text()
+    code = re.search(r"```yaml\n(.*?)\n```", text, re.DOTALL)
+    assert code is not None
+    assert yaml.safe_load(code.group(1)) == {
+        "etcd-snapshot-schedule-cron": "0 */12 * * *",
+        "etcd-snapshot-retention": 28,
+        "etcd-s3": True,
+        "etcd-s3-bucket": "sugarkube-k3s-backups",
+        "etcd-s3-region": "us-east-1",
+    }
+    assert "preserve all other settings, including any existing disable list" in text
+    assert "control-plane kube-vip endpoint does not replace ServiceLB" in text
+    assert "Keep ServiceLB enabled unless" in text
+    assert "../runbook.md#1-bootstrap-the-first-server" in text
