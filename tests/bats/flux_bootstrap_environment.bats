@@ -138,6 +138,16 @@ PYTEST
   printf '  path: ./clusters/prod\n' >> "$sandbox/flux/gotk-sync.yaml"
   run bootstrap staging
   [ "$status" -ne 0 ]
+  [[ "$output" == *"unsupported or ambiguous source identity"* ]]
+  verify_state no-api
+}
+
+@test "bootstrap refuses a valid plain template with the wrong render placeholder" {
+  set_state '{"calls":[],"crd":false,"path":null}'
+  sed -i 's@^  path: ./clusters/prod$@  path: ./clusters/dev@' "$sandbox/flux/gotk-sync.yaml"
+  run bootstrap staging
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Expected exactly one environment path placeholder"* ]]
   verify_state no-api
 }
 
