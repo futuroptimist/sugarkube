@@ -33,8 +33,8 @@ if [ ! -d "${REPO_ROOT}/clusters/${CLUSTER_ENV}" ]; then
   exit 1
 fi
 
-# shellcheck source=scripts/lib/flux_platform_identity.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib/flux_platform_identity.sh"
+# shellcheck source=scripts/flux-platform-identity.sh
+source "$(dirname "${BASH_SOURCE[0]}")/flux-platform-identity.sh"
 flux_platform_load_template "${REPO_ROOT}/flux/gotk-sync.yaml"
 
 # The checked-in sync template has a production placeholder. Render exactly

@@ -3641,8 +3641,8 @@ platform-apply env='dev':
             exit 1
             ;;
     esac
-    # shellcheck source=scripts/lib/flux_platform_identity.sh
-    source "{{ scripts_dir }}/lib/flux_platform_identity.sh"
+    # shellcheck source=scripts/flux-platform-identity.sh
+    source "{{ scripts_dir }}/flux-platform-identity.sh"
     flux_platform_load_template "{{ justfile_directory() }}/flux/gotk-sync.yaml"
     flux_platform_check_identity "./clusters/${env_name}" 1 1 0
     flux reconcile kustomization platform \

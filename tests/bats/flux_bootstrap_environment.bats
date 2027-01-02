@@ -241,7 +241,7 @@ PYTEST
 @test "direct reconciliation guard needs only named namespace resources" {
   set_state '{"calls":[],"crd":true,"path":"./clusters/staging","failure":"crd-read"}'
   run bash -c 'source "$1"; flux_platform_load_template "$2" && flux_platform_check_identity "./clusters/staging" 1 1 0' \
-    bash "$repo_root/scripts/lib/flux_platform_identity.sh" "$sandbox/flux/gotk-sync.yaml"
+    bash "$repo_root/scripts/flux-platform-identity.sh" "$sandbox/flux/gotk-sync.yaml"
   [ "$status" -eq 0 ]
   verify_state read-only
   python3 -c 'import json, os; calls=json.load(open(os.environ["BOOTSTRAP_TEST_STATE"]))["calls"]; assert len(calls)==3; assert all(c[:4]==["kubectl","-n","flux-system","get"] for c in calls)'

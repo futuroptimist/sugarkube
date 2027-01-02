@@ -24,7 +24,7 @@ def harness(tmp_path):
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     for filename in (
         "scripts/flux-bootstrap.sh",
-        "scripts/lib/flux_platform_identity.sh",
+        "scripts/flux-platform-identity.sh",
         "flux/gotk-sync.yaml",
         "justfile",
     ):
