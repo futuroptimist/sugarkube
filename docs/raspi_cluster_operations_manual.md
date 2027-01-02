@@ -26,9 +26,11 @@ clusters.
 - **Sanitized bring-up logs:** `just save-logs env=dev` wraps `just up` with the
   log filter. Manually, export `SAVE_DEBUG_LOGS=1`, set `SUGARKUBE_LOG_FILTER`
   to `scripts/filter_debug_log.py`, and run `just up dev`.
-- **Flux bootstrap:** `just flux-bootstrap env=dev` patches and applies the Flux
-  manifests. The manual path is to edit `flux/gotk-sync.yaml` with your repo and
-  apply both Flux YAML files directly.
+- **Flux bootstrap:** `just flux-bootstrap env=dev` renders the selected
+  environment before applying the sync manifest. Use the
+  [environment-scoped Flux procedure](runbook.md#4-bootstrap-flux-and-secrets)
+  instead of applying raw Flux YAML files. Stop on a mismatched platform path
+  or an existing legacy Kustomization; migration requires separate review.
 
 ## Prerequisites
 
@@ -304,21 +306,13 @@ sudo kubectl get ing -n dspace
 Use the Ingress host from the final command to reach dspace through Traefik and
 your Cloudflare tunnel.
 
-## 9. Bootstrap Flux without the helper
+## 9. Bootstrap Flux for the selected environment
 
-Update `flux/gotk-sync.yaml` so the `GitRepository` URL and
-`spec.path` point at your repository and environment. Then apply the bundled
-manifests directly:
-
-```bash
-sudo kubectl create namespace flux-system --dry-run=client -o yaml | sudo kubectl apply -f -
-sudo kubectl apply -f flux/gotk-components.yaml
-sudo kubectl apply -f flux/gotk-sync.yaml
-sudo kubectl -n flux-system get pods
-```
-
-Once the controllers are running, Flux will reconcile the sources and
-Kustomizations you referenced in `gotk-sync.yaml`.
+Follow the [environment-scoped Flux procedure](runbook.md#4-bootstrap-flux-and-secrets)
+to verify the cluster identity, source, chart, and prerequisites before using
+the guarded helper. Do not apply the raw files directly or patch the platform
+path after reconciliation begins. The runbook describes the one supported
+sequence and the separate migration stop conditions.
 
 ## 10. Additional manual operations
 

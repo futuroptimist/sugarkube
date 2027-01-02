@@ -904,7 +904,10 @@ audit trail of all changes.
 ### Bootstrap Flux on your cluster
 
 Sugarkube includes a helper script to bootstrap Flux with the manifests in the
-`flux/` directory:
+`flux/` directory. First verify the prerequisites in the
+[environment-scoped Flux procedure](runbook.md#4-bootstrap-flux-and-secrets).
+Both the bootstrap recipe and its compatibility alias require an explicit
+environment; use the actual target rather than the dev example below:
 
 ```bash
 just flux-bootstrap env=dev

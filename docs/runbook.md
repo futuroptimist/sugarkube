@@ -11,9 +11,12 @@ operator workstation with the `just`, `flux`, `kubectl`, `rg` (ripgrep), and `so
 2. Copy `docs/k3s/config-examples/server-first.yaml` to `/etc/rancher/k3s/config.yaml` and
    replace the placeholder values:
    - `token`: shared bootstrap token for all servers.
-   - `tls-san`: include the kube-vip IP and any management hostnames for the chosen environment.
-   - `kube-vip`: confirm the VIP matches `clusters/<env>/patches/kube-vip-values.yaml` so that the
-     join configuration aligns with the Flux-managed manifest.
+   - `tls-san`: include the planned kube-vip IP and any management hostnames for the chosen
+     environment; a configured SAN does not establish address ownership or reachability.
+   - `kube-vip`: confirm the planned VIP matches `clusters/<env>/patches/kube-vip-values.yaml`.
+     Join through the verified ready first server until the separately installed shared
+     endpoint is qualified (or a separately provisioned registration endpoint is already
+     verified to reach the same ready API with valid TLS).
    - `etcd-snapshot-*`: leave the defaults in place for the built-in schedule and retention.
    - `#etcd-s3-*`: uncomment and populate the S3-compatible endpoint, bucket, and credentials once
      remote snapshot archiving is available.
@@ -46,26 +49,47 @@ operator workstation with the `just`, `flux`, `kubectl`, `rg` (ripgrep), and `so
    endpoints and client-certificate paths. Never print certificate, private-key, or Secret
    contents.
 
-## 2. Deploy kube-vip and verify the virtual IP
+## 2. Bring up all three control-plane servers before the shared endpoint
 
-1. Apply the `kube-vip` manifest once the first node is up so that the virtual IP is available
-   before joining additional servers:
+Follow the [wired DHCP and mDNS three-server quickstart](raspi_cluster_setup.md#happy-path-3-server-ha-cluster-in-two-runs)
+for normal cluster formation. Join the other two servers via the ready first
+server discovered on the selected environment's LAN, not a virtual IP that has
+not yet been installed. Leave `SUGARKUBE_API_REGADDR` unset on each Pi for
+normal fresh cluster formation; the separate optional registration endpoint
+requires independent intended API identity and TLS qualification. Confirm all
+three original servers reach Ready and the
+contacted API and its etcd dependency are ready.
 
-   ```bash
-   sudo k3s kubectl apply -k platform/kube-vip
-   ```
+The example K3s YAML files are environment-adjusted starting points, not
+production defaults. If using the manual join example, set its server endpoint
+to the verified reachable first server until a separate shared endpoint is
+qualified. Keep the join token private, and set the TLS SANs to include the
+intended shared address from `clusters/<env>/patches/kube-vip-values.yaml`.
 
-2. Ping the VIP from your workstation and verify ARP resolution points to the active control
-   plane.
+## 3. Plan the environment-specific virtual IP
 
-## 3. Join the remaining servers
+The environment overlay owns the intended control-plane virtual IP, network
+interface, and image configuration. The generic kube-vip base is not a
+standalone bootstrap manifest for an environment: it contains a different
+default address and a HelmRelease that requires the Flux controllers and chart
+source. Do not apply the base as a workaround before joining servers or while
+the shared endpoint is unavailable.
 
-1. Copy `docs/k3s/config-examples/server-join.yaml` to the remaining nodes and update the shared
-   token and VIP fields so that they match the values defined in the environment patch at
-   `clusters/<env>/patches/kube-vip-values.yaml`.
-2. Start k3s on each server and confirm all three nodes reach `Ready`.
-3. Optionally taint the control-plane nodes as shown in
-   `docs/k3s/config-examples/server-taints.md` to keep general workloads off the control plane.
+After the three-server control plane is ready, use the environment-scoped Flux
+procedure below. Before relying on the shared endpoint, independently verify
+the actual installed chart, rendered environment values, exactly one active
+virtual IP owner on the intended interface, and an authenticated API readiness
+check through the original shared endpoint. Do not use a direct node endpoint
+as a substitute for proving the shared endpoint. A failing check is a stop
+condition, not permission to reinstall, change routes, or restart a server.
+
+The checked-in kube-vip HelmRelease currently declares chart version
+`0.5.12`, which is not advertised by the official chart index at
+`https://kube-vip.github.io/helm-charts/index.yaml`. Chart selection and the
+exact image-compatible control-plane configuration must be qualified separately
+before using this manifest for a fresh installation. Do not substitute the
+latest chart or change the virtual IP or image to force a successful install.
+Historical source does not establish a running cluster's actual configuration.
 
 ## Node recovery (mis-bootstrap)
 
@@ -126,53 +150,78 @@ https://github.com/futuroptimist/sugarkube/blob/main/docs/raspi_cluster_setup.md
 
 ## 4. Bootstrap Flux and secrets
 
-Flux bootstrapping defaults to the production overlay. Pass `env=<env>` to the Just recipes or set
-`CLUSTER_ENV=<env>` when calling `scripts/flux-bootstrap.sh` to target a different cluster. The
-bootstrap script applies `flux/gotk-sync.yaml` and `flux/gotk-components.yaml` as-is, then patches
-the Flux `Kustomization` path to `./clusters/<env>`.
+Select the intended environment explicitly. Verify the current kubeconfig and
+cluster identity before invoking a cluster-mutating command. A failure on the
+original endpoint is not approval to change the kubeconfig or use a different
+cluster.
+
+The checked-in sync YAML contains a production path placeholder. The bootstrap
+helper renders the exact requested environment path before first applying the
+sync manifest, waits for the required Flux API resources to be established, and
+checks that the installed platform path and source identity match before
+reconciliation. The source reference must identify the reviewed GitRepository
+in the same namespace. Its URL, branch and credential reference name must
+match the checked-in sync template, not an unrelated repository using the
+same environment path. The helper checks only reference metadata, not Secret
+contents. The checked-in template uses a strict plain YAML shape; unsupported
+or ambiguous mappings must be reviewed separately. An existing different path, source identity, missing referenced
+source, or legacy `flux-system` Kustomization is a stop condition, not a
+migration procedure. Do not create a second platform owner.
 
 ### High-level command
 
-Run the high-level Just recipe to install Flux, apply Git sources, and reconcile the platform.
+Once the control plane and the intended source, chart, and secret prerequisites
+have been verified, run the high-level Just recipe for the selected
+environment. For example, only for a separately approved staging bootstrap:
 
 ```bash
-just flux-bootstrap env=dev
-just platform-apply env=dev
+just flux-bootstrap env=staging
+just platform-apply env=staging
 ```
 
-Replace `dev` with `staging` or `prod` for the target environment (`int` remains a deprecated alias for staging). `flux-bootstrap` wraps
-`scripts/flux-bootstrap.sh` (safe to run multiple times) and patches the Flux `Kustomization`
-path to the selected environment after installing the controllers. `platform-apply` requests an
-immediate Flux reconciliation of the platform stack.
+Use the actual environment (`dev`, `staging`, or `prod`); `int` is a deprecated
+alias for staging. Both `just flux-bootstrap` and its compatibility alias
+`just platform-bootstrap` require an explicit environment; omitting it now
+stops before any cluster operation instead of implicitly selecting dev.
+The bootstrap recipe invokes `scripts/flux-bootstrap.sh` with that environment.
+The direct helper also requires an explicit argument or `CLUSTER_ENV`.
+For compatibility, `platform-apply` retains its dev default, but use an explicit
+environment for operational commands. It requires the actual platform path
+and exact reviewed source identity, and refuses legacy ownership. This
+reconcile checks named objects in `flux-system` without cluster-scoped CRD reads. Neither
+operation grants
+approval for a cluster migration, recovery, or production deployment.
 
-To rotate age keys or rewrap secrets after editing them with `sops`, run:
+For separately authorized secret rewrapping after editing with `sops`:
 
 ```bash
-just seal-secrets env=dev
+just seal-secrets env=staging
 ```
 
-Ensure `SOPS_AGE_KEY` or `SOPS_AGE_KEY_FILE` points to the private key so that Flux and the CLI can
-decrypt manifests under `clusters/*/secrets/` and `platform/*/secrets/` as governed by `.sops.yaml`.
+Ensure `SOPS_AGE_KEY` or `SOPS_AGE_KEY_FILE` points to the private key so Flux
+and the CLI can decrypt manifests where governed by `.sops.yaml`.
+Never print key or Secret contents.
 
-### Low-level equivalent
+### Low-level sequence
 
-If you prefer to execute each step manually, follow the procedure in
-`scripts/flux-bootstrap.sh`:
+Prefer the tested helper rather than manually duplicating its environment
+checks:
 
-1. Create the `flux-system` namespace.
-2. Export and apply the Flux controllers using `flux install --export`.
-3. Apply `flux/gotk-sync.yaml` (which defaults to `./clusters/prod`) and
-   `flux/gotk-components.yaml` with server-side apply, then patch the
-   `Kustomization` path for the target environment:
+1. Verify the selected environment and existing platform/source identity (if
+   installed), including the referenced GitRepository URL, branch and
+   credential reference name. Stop for separate migration review on a mismatch
+   or if the legacy `flux-system` Kustomization exists.
+2. Install Flux controllers using the exported install manifest. Wait for the
+   GitRepository and Kustomization CRDs to become established.
+3. Apply the exact environment-rendered sync manifest, never the raw template.
+   `flux/gotk-components.yaml` is a Kustomize build descriptor, not an API
+   manifest to apply directly with `kubectl apply -f`.
+4. Verify the actual platform path and source identity before reconciling the
+   source and platform. Retain existing secret prerequisites and stop on
+   mismatch or a failed required readback.
 
-   ```bash
-   kubectl apply -f flux/gotk-sync.yaml --server-side --force-conflicts
-   kubectl apply -f flux/gotk-components.yaml --server-side --force-conflicts
-   kubectl -n flux-system patch kustomization platform --type=merge \
-     -p '{"spec":{"path":"./clusters/dev"}}'
-   ```
-4. Create (or rotate) the `sops-age` secret containing the private age key.
-5. Reconcile the `flux-system` Git source and the `platform` Kustomization.
+Do not run concurrent bootstrap/reconciliation operations. A failed command
+does not authorize an automatic retry or recovery operation.
 
 ## 5. Platform reconciliation checklist
 

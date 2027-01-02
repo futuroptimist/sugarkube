@@ -37,7 +37,7 @@ spec:
   sourceRef:
     kind: GitRepository
     name: flux-system
-  # The bootstrap script patches this path per-environment after bootstrap.
+  # The bootstrap script renders the selected path before applying this template.
   path: ./clusters/prod
   decryption:
     provider: sops

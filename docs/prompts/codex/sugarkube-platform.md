@@ -1,5 +1,12 @@
 # One-click repo task: bootstrap a Pi5-backed k3s HA platform (prod/staging/dev) with GitOps
 
+> **Historical scaffold prompt:** This is retained for implementation history,
+> not an operational bootstrap guide. The
+> [three-server quickstart](../../raspi_cluster_setup.md#happy-path-3-server-ha-cluster-in-two-runs)
+> and [environment-scoped runbook](../../runbook.md#2-bring-up-all-three-control-plane-servers-before-the-shared-endpoint)
+> supersede the old join-through-VIP assumption below. Do not use a planned
+> kube-vip address to join fresh servers before it is installed and qualified.
+
 You are a senior platform engineer. Implement the following in this repo **in one atomic PR**.
 
 ## Context

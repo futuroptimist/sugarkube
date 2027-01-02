@@ -1,9 +1,12 @@
-# Joining servers connect to the kube-vip virtual IP exposed by kube-vip.
 # Copy to /etc/rancher/k3s/config.yaml on each additional control-plane node.
+# Replace the reserved invalid hostname with the verified ready first server
+# (or a separately provisioned, identity- and TLS-qualified registration endpoint).
+# Do not join via the planned kube-vip address before it is installed and qualified.
 token: ${K3S_TOKEN}
-server: https://10.10.10.30:6443  # Match clusters/<env>/patches/kube-vip-values.yaml
+server: https://first-server.example.invalid:6443  # Replace before use.
 write-kubeconfig-mode: "0644"
 tls-san:
+  # Planned shared API SAN examples; replace for the selected environment.
   - api.sugarkube.dev.local
   - 10.10.10.30
 node-taint:

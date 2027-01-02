@@ -1,11 +1,11 @@
-# First server bootstrap configuration for k3s with embedded etcd and kube-vip
+# First server bootstrap with embedded etcd; shared API endpoint planned separately.
 # Copy to /etc/rancher/k3s/config.yaml and update the placeholders.
 token: ${K3S_TOKEN}
 cluster-init: true
 write-kubeconfig-mode: "0644"
 tls-san:
   - api.sugarkube.dev.local
-  - 10.10.10.30  # kube-vip virtual IP for the API server (align with clusters/<env>/patches/kube-vip-values.yaml)
+  - 10.10.10.30  # Planned future API VIP; align with clusters/<env>/patches/kube-vip-values.yaml.
 node-taint:
   - "node-role.kubernetes.io/control-plane=true:NoSchedule"
 server: https://127.0.0.1:6443

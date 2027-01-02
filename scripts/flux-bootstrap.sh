@@ -5,15 +5,58 @@ set -euo pipefail
 # The script is idempotent: rerunning it updates Flux components and syncs Git state.
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-if [ "$#" -gt 0 ]; then
+if [ "$#" -gt 1 ]; then
+  echo "Usage: flux-bootstrap.sh dev|staging|prod" >&2
+  exit 1
+fi
+if [ "$#" -eq 1 ]; then
   CLUSTER_ENV="$1"
 else
-  : "${CLUSTER_ENV:=prod}"
+  CLUSTER_ENV="${CLUSTER_ENV:-}"
 fi
 
 if [ "${CLUSTER_ENV}" = "int" ]; then
   echo "WARNING: environment 'int' is deprecated; using 'staging'." >&2
   CLUSTER_ENV="staging"
+fi
+case "$CLUSTER_ENV" in
+  dev|staging|prod) ;;
+  *)
+    echo "Select an explicit environment: dev, staging or prod." >&2
+    exit 1
+    ;;
+esac
+
+EXPECTED_PATH="./clusters/${CLUSTER_ENV}"
+if [ ! -d "${REPO_ROOT}/clusters/${CLUSTER_ENV}" ]; then
+  echo "Selected environment overlay is missing." >&2
+  exit 1
+fi
+
+# shellcheck source=scripts/flux-platform-identity.sh
+source "$(dirname "${BASH_SOURCE[0]}")/flux-platform-identity.sh"
+flux_platform_load_template "${REPO_ROOT}/flux/gotk-sync.yaml"
+
+# The checked-in sync template has a production placeholder. Render exactly
+# one known path before any API operation; never apply it then patch the path.
+if ! SYNC_MANIFEST="$(awk -v path="$EXPECTED_PATH" '
+    $0 == "---" { kind = ""; name = ""; namespace = ""; in_spec = 0 }
+    /^kind:/ { kind = $0 }
+    $0 == "  name: platform" { name = $0 }
+    $0 == "  namespace: flux-system" { namespace = $0 }
+    $0 == "spec:" { in_spec = 1 }
+    /^[[:space:]]+path[[:space:]]*:/ {
+      matches++
+      if ($0 != "  path: ./clusters/prod" || kind != "kind: Kustomization" ||
+          name != "  name: platform" || namespace != "  namespace: flux-system" ||
+          !in_spec) invalid = 1
+      $0 = "  path: " path
+    }
+    { print }
+    END { if (matches != 1 || invalid) exit 1 }
+  ' "${REPO_ROOT}/flux/gotk-sync.yaml")"; then
+  echo "Expected exactly one environment path placeholder in the Flux sync template." >&2
+  exit 1
 fi
 
 if ! command -v flux >/dev/null 2>&1; then
@@ -32,6 +75,10 @@ if [ ! -f "$KUBECONFIG_PATH" ]; then
   exit 1
 fi
 
+# Existing ownership must match even when only one Flux CRD is installed.
+# A fresh installation may have neither CRD nor object; API errors still stop.
+flux_platform_check_identity "$EXPECTED_PATH" 0 0
+
 echo ":: Ensuring flux-system namespace exists"
 kubectl get namespace flux-system >/dev/null 2>&1 || kubectl create namespace flux-system
 
@@ -40,31 +87,17 @@ flux install --export >"${REPO_ROOT}/flux/tmp-install.yaml"
 kubectl apply -f "${REPO_ROOT}/flux/tmp-install.yaml"
 rm -f "${REPO_ROOT}/flux/tmp-install.yaml"
 
-echo ":: Applying repository and kustomization manifests"
-KUSTOMIZE_ENV_PATH="${REPO_ROOT}/clusters/${CLUSTER_ENV}"
-if [ ! -d "$KUSTOMIZE_ENV_PATH" ]; then
-  echo "environment '${CLUSTER_ENV}' not found under clusters/." >&2
-  exit 1
-fi
+echo ":: Waiting for the Flux API resources"
+for crd in gitrepositories.source.toolkit.fluxcd.io kustomizations.kustomize.toolkit.fluxcd.io; do
+  kubectl wait --for=condition=Established "crd/$crd" --timeout=60s
+done
 
-kubectl apply -f "${REPO_ROOT}/flux/gotk-sync.yaml" \
-  --server-side --force-conflicts
-kubectl apply -f "${REPO_ROOT}/flux/gotk-components.yaml" \
-  --server-side --force-conflicts
+# Recheck ownership and both CRDs before submitting the desired state.
+flux_platform_check_identity "$EXPECTED_PATH" 1 0
 
-kubectl -n flux-system wait \
-  --for=condition=Established crd/kustomizations.kustomize.toolkit.fluxcd.io \
-  --timeout=60s || true
-
-if kubectl -n flux-system get kustomization platform >/dev/null 2>&1; then
-  kubectl -n flux-system patch kustomization platform --type=merge -p \
-    "{\"spec\":{\"path\":\"./clusters/${CLUSTER_ENV}\"}}"
-elif kubectl -n flux-system get kustomization flux-system >/dev/null 2>&1; then
-  kubectl -n flux-system patch kustomization flux-system --type=merge -p \
-    "{\"spec\":{\"path\":\"./clusters/${CLUSTER_ENV}\"}}"
-else
-  echo ":: Warning: no flux-system or platform Kustomization found to patch" >&2
-fi
+echo ":: Applying repository and selected-environment kustomization"
+printf '%s\n' "$SYNC_MANIFEST" | kubectl apply -f - --server-side --force-conflicts
+flux_platform_check_identity "$EXPECTED_PATH" 1 1
 
 if kubectl get secret -n flux-system sops-age >/dev/null 2>&1; then
   echo ":: sops-age secret already present"
@@ -81,12 +114,11 @@ kubectl label namespace flux-system toolkit.fluxcd.io/tenant=platform --overwrit
 
 echo ":: Verifying decryption configuration"
 flux get sources git flux-system || true
-flux reconcile source git flux-system --with-source
+flux_platform_check_identity "$EXPECTED_PATH" 1 1
+flux reconcile source git flux-system --namespace flux-system
 
-if flux get kustomizations platform >/dev/null 2>&1; then
-  flux reconcile kustomization platform --with-source
-else
-  echo "waiting for Flux to create kustomization" >&2
-fi
+# Revalidate immediately before reconciling the platform.
+flux_platform_check_identity "$EXPECTED_PATH" 1 1
+flux reconcile kustomization platform --namespace flux-system --with-source
 
 echo "Bootstrap complete for environment '${CLUSTER_ENV}'."
