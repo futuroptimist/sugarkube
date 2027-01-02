@@ -181,3 +181,92 @@ PYTEST
   [ "$status" -ne 0 ]
   verify_state source-only
 }
+
+@test "bootstrap rejects unrelated GitRepository or same-path platform source before mutation" {
+  for state in \
+    '{"calls":[],"crd":true,"path":null,"source":{"url":"https://example.invalid/other","branch":"main","secret":"flux-git-deploy"}}' \
+    '{"calls":[],"source_crd":true,"platform_crd":false,"crd":false,"path":null,"source":{"url":"https://example.invalid/other","branch":"main","secret":"flux-git-deploy"}}' \
+    '{"calls":[],"crd":true,"path":"./clusters/staging","source":{"url":"ssh://git@github.com/sugarkube/platform.git","branch":"wrong","secret":"flux-git-deploy"}}' \
+    '{"calls":[],"crd":true,"path":"./clusters/staging","source":{"url":"ssh://git@github.com/sugarkube/platform.git","branch":"main","secret":"other"}}' \
+    '{"calls":[],"crd":true,"path":"./clusters/staging","platform_ref":{"kind":"GitRepository","name":"other"}}' \
+    '{"calls":[],"crd":true,"path":"./clusters/staging","platform_ref":{"kind":"GitRepository","name":"flux-system","namespace":"other"}}' \
+    '{"calls":[],"crd":true,"path":"./clusters/staging","source":null}'; do
+    set_state "$state"
+    run bootstrap staging
+    [ "$status" -ne 0 ]
+    verify_state read-only
+  done
+}
+
+@test "bootstrap accepts exact existing source with explicit same namespace and generic provider" {
+  set_state '{"calls":[],"crd":true,"path":"./clusters/staging","source":{"url":"ssh://git@github.com/sugarkube/platform.git","branch":"main","secret":"flux-git-deploy","provider":"generic"},"platform_ref":{"kind":"GitRepository","name":"flux-system","namespace":"flux-system"}}'
+  run bootstrap staging
+  [ "$status" -eq 0 ]
+  verify_state "./clusters/staging"
+}
+
+@test "bootstrap fails on source identity read or drift before next apply/reconcile" {
+  for failure in source-crd-read source-read; do
+    set_state "{\"calls\":[],\"crd\":true,\"path\":null,\"failure\":\"$failure\"}"
+    run bootstrap staging
+    [ "$status" -ne 0 ]
+    verify_state no-sync
+  done
+  for drift in git-source-controllers missing-source-crd; do
+    set_state "{\"calls\":[],\"crd\":false,\"path\":null,\"drift\":\"$drift\"}"
+    run bootstrap staging
+    [ "$status" -ne 0 ]
+    verify_state no-sync
+  done
+  for drift in git-source-sync source-ref-sync missing-source-sync missing-platform-sync; do
+    set_state "{\"calls\":[],\"crd\":false,\"path\":null,\"drift\":\"$drift\"}"
+    run bootstrap staging
+    [ "$status" -ne 0 ]
+    verify_state no-reconcile
+  done
+  set_state '{"calls":[],"crd":false,"path":null,"drift":"git-source-reconcile"}'
+  run bootstrap staging
+  [ "$status" -ne 0 ]
+  verify_state source-only
+}
+
+@test "bootstrap rejects ambiguous source identity in the reviewed template before API" {
+  set_state '{"calls":[],"crd":false,"path":null}'
+  sed -i 's/    kind: GitRepository/    kind: OCIRepository/' "$sandbox/flux/gotk-sync.yaml"
+  run bootstrap staging
+  [ "$status" -ne 0 ]
+  verify_state no-api
+}
+
+@test "direct reconciliation guard needs only named namespace resources" {
+  set_state '{"calls":[],"crd":true,"path":"./clusters/staging","failure":"crd-read"}'
+  run bash -c 'source "$1"; flux_platform_load_template "$2" && flux_platform_check_identity "./clusters/staging" 1 1 0' \
+    bash "$repo_root/scripts/lib/flux_platform_identity.sh" "$sandbox/flux/gotk-sync.yaml"
+  [ "$status" -eq 0 ]
+  verify_state read-only
+  python3 -c 'import json, os; calls=json.load(open(os.environ["BOOTSTRAP_TEST_STATE"]))["calls"]; assert len(calls)==3; assert all(c[:4]==["kubectl","-n","flux-system","get"] for c in calls)'
+}
+
+@test "bootstrap rejects quoted duplicate and nonplain source identity before API" {
+  set_state '{"calls":[],"crd":false,"path":null}'
+  sed -i '/^  url: /a\  "url": https://example.invalid/other.git' "$sandbox/flux/gotk-sync.yaml"
+  run bootstrap staging
+  [ "$status" -ne 0 ]
+  verify_state no-api
+  cp "$repo_root/flux/gotk-sync.yaml" "$sandbox/flux/gotk-sync.yaml"
+  sed -i 's/^  sourceRef:/  "sourceRef":/' "$sandbox/flux/gotk-sync.yaml"
+  run bootstrap staging
+  [ "$status" -ne 0 ]
+  verify_state no-api
+}
+
+@test "bootstrap rejects whitespace-variant duplicate boolean mappings" {
+  for key in prune wait; do
+    set_state '{"calls":[],"crd":false,"path":null}'
+    cp "$repo_root/flux/gotk-sync.yaml" "$sandbox/flux/gotk-sync.yaml"
+    sed -i "/^  $key: true/a\  $key : false" "$sandbox/flux/gotk-sync.yaml"
+    run bootstrap staging
+    [ "$status" -ne 0 ]
+    verify_state no-api
+  done
+}

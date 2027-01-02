@@ -29,33 +29,90 @@ def fail():
     sys.exit(1)
 
 
+def source_identity():
+    if "source" in state:
+        return state["source"]
+    if state["path"] is None:
+        return None
+    return {
+        "url": "ssh://git@github.com/sugarkube/platform.git",
+        "branch": "main",
+        "secret": "flux-git-deploy",
+    }
+
+
+def platform_source_ref():
+    return state.get(
+        "platform_ref", {"kind": "GitRepository", "name": "flux-system", "namespace": ""}
+    )
+
+
 if tool == "flux":
     if args == ["install", "--export"]:
         print("kind: List")
     elif args[:3] == ["reconcile", "source", "git"]:
         if state.get("drift") == "source":
             state["path"] = "./clusters/prod"
+        if state.get("drift") == "git-source-reconcile":
+            state["source"] = {**source_identity(), "branch": "wrong"}
 elif tool == "kubectl":
     if args[:2] == ["get", "crd"]:
-        if state.get("failure") == "crd-read":
+        resource = args[2]
+        source_crd = resource == "gitrepositories.source.toolkit.fluxcd.io"
+        if state.get("failure") == "crd-read" or (
+            source_crd and state.get("failure") == "source-crd-read"
+        ):
             fail()
-        if state["crd"]:
-            print("customresourcedefinition/kustomizations.kustomize.toolkit.fluxcd.io")
+        if state.get("source_crd" if source_crd else "platform_crd", state["crd"]):
+            print("customresourcedefinition/" + resource)
+    elif args[:5] == ["-n", "flux-system", "get", "gitrepository", "flux-system"]:
+        if not state.get("source_crd", state["crd"]) or state.get("failure") == "source-read":
+            fail()
+        source = source_identity()
+        if source is not None:
+            fields = ["flux-system"] + [
+                source.get(k, "")
+                for k in (
+                    "url",
+                    "branch",
+                    "tag",
+                    "semver",
+                    "name",
+                    "commit",
+                    "secret",
+                    "provider",
+                    "service_account",
+                    "proxy_secret",
+                )
+            ]
+            print("\t".join(fields), end="")
     elif args[:5] == ["-n", "flux-system", "get", "kustomization", "flux-system"]:
-        if state.get("failure") == "legacy-read":
+        if not state.get("platform_crd", state["crd"]) or state.get("failure") == "legacy-read":
             fail()
         if state.get("legacy"):
             print("kustomization.kustomize.toolkit.fluxcd.io/flux-system")
     elif args[:5] == ["-n", "flux-system", "get", "kustomization", "platform"]:
-        if state.get("failure") == "platform-read":
+        if not state.get("platform_crd", state["crd"]) or state.get("failure") == "platform-read":
             fail()
         if state["path"] is None:
             if "--ignore-not-found" not in args:
                 fail()
         elif "--ignore-not-found" in args:
-            print("platform\t" + state["path"], end="")
+            ref = platform_source_ref()
+            print(
+                "\t".join(
+                    [
+                        "platform",
+                        state["path"],
+                        ref.get("kind", ""),
+                        ref.get("name", ""),
+                        ref.get("namespace", ""),
+                    ]
+                ),
+                end="",
+            )
         else:
-            print(state["path"], end="")
+            fail()
     elif args == ["get", "secret", "-n", "flux-system", "sops-age"]:
         if not state.get("secret_exists", True):
             fail()
@@ -86,6 +143,14 @@ elif tool == "kubectl":
     elif args[:2] == ["apply", "-f"]:
         if args[2].endswith("tmp-install.yaml"):
             state["crd"] = True
+            state["source_crd"] = state.get("drift") != "missing-source-crd"
+            state["platform_crd"] = True
+            if state.get("drift") == "git-source-controllers":
+                state["source"] = {
+                    "url": "ssh://git@github.com/other/repo.git",
+                    "branch": "main",
+                    "secret": "flux-git-deploy",
+                }
             if state.get("drift") == "controllers":
                 state["path"] = "./clusters/prod"
             if state.get("drift") == "legacy-controllers":
@@ -99,9 +164,24 @@ elif tool == "kubectl":
                 ]:
                     fail()
                 state["submitted"] = docs
+                spec = docs[0]["spec"]
+                state["source"] = {
+                    "url": spec["url"],
+                    "branch": spec["ref"]["branch"],
+                    "secret": spec["secretRef"]["name"],
+                }
                 state["path"] = docs[1]["spec"]["path"]
+                state["platform_ref"] = docs[1]["spec"]["sourceRef"]
                 if state.get("drift") == "sync":
                     state["path"] = "./clusters/prod"
+                if state.get("drift") == "git-source-sync":
+                    state["source"]["branch"] = "wrong"
+                if state.get("drift") == "source-ref-sync":
+                    state["platform_ref"] = {"kind": "GitRepository", "name": "other"}
+                if state.get("drift") == "missing-source-sync":
+                    state["source"] = None
+                if state.get("drift") == "missing-platform-sync":
+                    state["path"] = None
             elif args == ["apply", "-f", "-"]:
                 expected = {
                     "apiVersion": "v1",

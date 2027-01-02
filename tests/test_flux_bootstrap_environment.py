@@ -22,7 +22,12 @@ def harness(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    for filename in ("scripts/flux-bootstrap.sh", "flux/gotk-sync.yaml", "justfile"):
+    for filename in (
+        "scripts/flux-bootstrap.sh",
+        "scripts/lib/flux_platform_identity.sh",
+        "flux/gotk-sync.yaml",
+        "justfile",
+    ):
         dest = repo / filename
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / filename, dest)
@@ -105,16 +110,21 @@ def test_only_selected_overlay_is_submitted(harness, selection, expected):
         ],
     ]
     for call in reconciliations(state):
-        assert calls[calls.index(call) - 1] == [
+        readback = calls[calls.index(call) - 1]
+        assert readback[:6] == ["kubectl", "-n", "flux-system", "get", "kustomization", "platform"]
+        assert "--ignore-not-found" in readback
+        assert ".spec.sourceRef.kind" in readback[-1]
+        assert ".spec.sourceRef.name" in readback[-1]
+        source_read = calls[calls.index(call) - 3]
+        assert source_read[:6] == [
             "kubectl",
             "-n",
             "flux-system",
             "get",
-            "kustomization",
-            "platform",
-            "-o",
-            "jsonpath={.spec.path}",
+            "gitrepository",
+            "flux-system",
         ]
+        assert ".spec.url" in source_read[-1] and ".spec.secretRef.name" in source_read[-1]
 
 
 def test_stdin_consumer_waits_for_producer_before_first_state_read(tmp_path, monkeypatch):
@@ -244,7 +254,26 @@ def test_existing_wrong_or_blank_path_fails_before_mutation(harness, current):
     _, run = harness
     proc, state = run(bootstrap("staging"), crd=True, path=current)
     assert proc.returncode != 0
-    assert len(state["calls"]) == 3
+    assert state["calls"][:2] == [
+        [
+            "kubectl",
+            "get",
+            "crd",
+            "gitrepositories.source.toolkit.fluxcd.io",
+            "--ignore-not-found",
+            "-o",
+            "name",
+        ],
+        [
+            "kubectl",
+            "get",
+            "crd",
+            "kustomizations.kustomize.toolkit.fluxcd.io",
+            "--ignore-not-found",
+            "-o",
+            "name",
+        ],
+    ]
     assert all(call[0] == "kubectl" and "get" in call for call in state["calls"])
 
 
@@ -273,6 +302,8 @@ def test_legacy_kustomization_appearing_after_controllers_stops_sync(harness):
         "crd-read",
         "platform-read",
         "legacy-read",
+        "source-crd-read",
+        "source-read",
         "crd/gitrepositories.source.toolkit.fluxcd.io",
         "crd/kustomizations.kustomize.toolkit.fluxcd.io",
     ],
@@ -283,6 +314,198 @@ def test_required_api_failure_never_submits_sync(harness, failure):
     assert proc.returncode != 0
     assert "submitted" not in state
     assert not reconciliations(state)
+
+
+CANONICAL_SOURCE = {
+    "url": "ssh://git@github.com/sugarkube/platform.git",
+    "branch": "main",
+    "secret": "flux-git-deploy",
+}
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        ("    branch: main", "    tag: main"),
+        ("    branch: main", "    branch: main\n    commit: abc"),
+        ("    name: flux-git-deploy", "    name: flux-git-deploy\n    name: other"),
+        ("    kind: GitRepository", "    kind: OCIRepository"),
+        ("    name: flux-system", "    name: other"),
+        (
+            "  url: ssh://git@github.com/sugarkube/platform.git",
+            "  url: ssh://git@github.com/sugarkube/platform.git\n"
+            "  url: https://example.invalid/repo",
+        ),
+    ],
+)
+def test_unsupported_or_ambiguous_template_identity_stops_before_api(harness, replacement):
+    repo, run = harness
+    template = repo / "flux/gotk-sync.yaml"
+    text = template.read_text()
+    assert replacement[0] in text
+    template.write_text(text.replace(*replacement))
+    proc, state = run(bootstrap("staging"))
+    assert proc.returncode != 0
+    assert not state["calls"]
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        (
+            "  url: ssh://git@github.com/sugarkube/platform.git",
+            "  url: ssh://git@github.com/sugarkube/platform.git\n"
+            '  "url": https://example.invalid/other.git',
+        ),
+        ("  sourceRef:", '  "sourceRef": {kind: GitRepository, name: other}\n  sourceRef:'),
+        ("    name: flux-system", '    name: flux-system\n    "name": other'),
+        ("metadata:", '"metadata": {name: other, namespace: flux-system}\nmetadata:'),
+        ("spec:", '"spec": {url: "https://example.invalid/other.git"}\nspec:'),
+        ("  ref:", "  ref: &sourceRef"),
+        ("  url:", "  <<: *sourceRef\n  url:"),
+        ("  ref:\n    branch: main", "  ref: {branch: main}"),
+        ("  name: flux-system", "  name: &sourceName flux-system"),
+        ("  interval: 1m", "  interval: 1m\n  interval: 5m"),
+        ("  prune: true", "  prune: true\n  prune : false"),
+        ("  wait: true", "  wait: true\n  wait : false"),
+    ],
+)
+@pytest.mark.parametrize("entrypoint", ["bootstrap", "platform-apply"])
+def test_nonplain_template_grammar_stops_both_wrappers_before_api(
+    harness, ensure_just_available, replacement, entrypoint
+):
+    repo, run = harness
+    template = repo / "flux/gotk-sync.yaml"
+    text = template.read_text()
+    assert replacement[0] in text
+    template.write_text(text.replace(*replacement, 1))
+    command = (
+        bootstrap("staging")
+        if entrypoint == "bootstrap"
+        else [str(ensure_just_available), "platform-apply", "env=staging"]
+    )
+    proc, state = run(command)
+    assert proc.returncode != 0
+    assert "unsupported or ambiguous source identity" in proc.stderr
+    assert not state["calls"]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("url", "ssh://git@github.com/other/repo.git"),
+        ("branch", "wrong"),
+        ("secret", "other-key"),
+        ("tag", "v1"),
+        ("semver", "v1"),
+        ("name", "refs/heads/other"),
+        ("commit", "abc"),
+        ("provider", "azure"),
+        ("service_account", "other"),
+        ("proxy_secret", "other-proxy"),
+    ],
+)
+@pytest.mark.parametrize("current", [None, "./clusters/staging"])
+def test_existing_git_source_identity_mismatch_never_writes(harness, field, value, current):
+    _, run = harness
+    proc, state = run(
+        bootstrap("staging"), crd=True, path=current, source={**CANONICAL_SOURCE, field: value}
+    )
+    assert proc.returncode != 0
+    assert "GitRepository identity differs" in proc.stderr
+    assert all(c[0] == "kubectl" and "get" in c for c in state["calls"])
+    assert "submitted" not in state and not reconciliations(state)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("kind", "OCIRepository"),
+        ("name", "other"),
+        ("namespace", "other"),
+    ],
+)
+def test_same_path_wrong_platform_source_ref_never_writes(harness, field, value):
+    _, run = harness
+    ref = {"kind": "GitRepository", "name": "flux-system", "namespace": "", field: value}
+    proc, state = run(bootstrap("staging"), crd=True, path="./clusters/staging", platform_ref=ref)
+    assert proc.returncode != 0
+    assert "source reference differs" in proc.stderr
+    assert all(c[0] == "kubectl" and "get" in c for c in state["calls"])
+    assert "submitted" not in state and not reconciliations(state)
+
+
+def test_existing_platform_without_source_never_writes(harness):
+    _, run = harness
+    proc, state = run(bootstrap("staging"), crd=True, path="./clusters/staging", source=None)
+    assert proc.returncode != 0
+    assert "GitRepository is absent" in proc.stderr
+    assert all(c[0] == "kubectl" and "get" in c for c in state["calls"])
+
+
+def test_partial_existing_source_only_crd_mismatch_never_writes(harness):
+    _, run = harness
+    proc, state = run(
+        bootstrap("staging"),
+        source_crd=True,
+        platform_crd=False,
+        source={**CANONICAL_SOURCE, "url": "https://example.invalid/other"},
+    )
+    assert proc.returncode != 0
+    assert all(c[0] == "kubectl" and "get" in c for c in state["calls"])
+    assert "submitted" not in state
+
+
+def test_existing_matching_source_and_explicit_namespace_generic_provider(harness):
+    _, run = harness
+    proc, state = run(
+        bootstrap("staging"),
+        crd=True,
+        path="./clusters/staging",
+        source={**CANONICAL_SOURCE, "provider": "generic"},
+        platform_ref={"kind": "GitRepository", "name": "flux-system", "namespace": "flux-system"},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert state["path"] == "./clusters/staging"
+    assert len(reconciliations(state)) == 2
+
+
+def test_reviewed_template_url_branch_and_secret_identity_override(harness):
+    repo, run = harness
+    template = repo / "flux/gotk-sync.yaml"
+    text = template.read_text()
+    replacement = {
+        "url": "https://example.invalid/repo.git",
+        "branch": "review/branch",
+        "secret": "reviewed-deploy-key",
+    }
+    for key, value in CANONICAL_SOURCE.items():
+        text = text.replace(value, replacement[key])
+    template.write_text(text)
+    proc, state = run(bootstrap("staging"), crd=True, path="./clusters/staging", source=replacement)
+    assert proc.returncode == 0, proc.stderr
+    assert state["source"] == replacement
+    assert len(reconciliations(state)) == 2
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        "git-source-controllers",
+        "missing-source-crd",
+        "git-source-sync",
+        "source-ref-sync",
+        "missing-source-sync",
+        "missing-platform-sync",
+        "git-source-reconcile",
+    ],
+)
+def test_source_and_crd_drift_stops_before_next_reconciliation(harness, drift):
+    _, run = harness
+    proc, state = run(bootstrap("staging"), drift=drift)
+    assert proc.returncode != 0
+    assert len(reconciliations(state)) == (1 if drift == "git-source-reconcile" else 0)
+    assert ("submitted" in state) == (drift not in ("git-source-controllers", "missing-source-crd"))
 
 
 @pytest.mark.parametrize("drift", ["controllers", "sync", "source"])
@@ -313,6 +536,53 @@ def test_just_platform_apply_checks_selected_path(
     )
     assert (proc.returncode == 0) == ok, proc.stderr
     assert bool(reconciliations(state)) == ok
+    assert not any(c[:3] == ["kubectl", "get", "crd"] for c in state["calls"])
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"source": {**CANONICAL_SOURCE, "url": "https://example.invalid/other"}},
+        {"source": {**CANONICAL_SOURCE, "branch": "wrong"}},
+        {"source": {**CANONICAL_SOURCE, "secret": "other"}},
+        {"source": None},
+        {"source_crd": False},
+        {"platform_crd": False},
+        {"failure": "source-read"},
+        {"failure": "platform-read"},
+        {"failure": "legacy-read"},
+        {"platform_ref": {"kind": "GitRepository", "name": "other"}},
+        {"platform_ref": {"kind": "OCIRepository", "name": "flux-system"}},
+        {"platform_ref": {"kind": "GitRepository", "name": "flux-system", "namespace": "other"}},
+    ],
+)
+def test_just_platform_apply_requires_exact_source_and_platform_identity(
+    ensure_just_available, harness, overrides
+):
+    _, run = harness
+    proc, state = run(
+        [str(ensure_just_available), "platform-apply", "env=staging"],
+        crd=True,
+        path="./clusters/staging",
+        **overrides,
+    )
+    assert proc.returncode != 0
+    assert not reconciliations(state)
+    assert all(c[0] == "kubectl" and "get" in c for c in state["calls"])
+    assert not any(c[:3] == ["kubectl", "get", "crd"] for c in state["calls"])
+
+
+def test_just_platform_apply_needs_only_namespaced_reads(harness, ensure_just_available):
+    _, run = harness
+    proc, state = run(
+        [str(ensure_just_available), "platform-apply", "env=staging"],
+        crd=True,
+        path="./clusters/staging",
+        failure="crd-read",
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert reconciliations(state)
+    assert not any(c[:3] == ["kubectl", "get", "crd"] for c in state["calls"])
 
 
 def test_just_platform_apply_refuses_legacy_kustomization(harness, ensure_just_available):

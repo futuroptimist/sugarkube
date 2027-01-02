@@ -158,9 +158,15 @@ cluster.
 The checked-in sync YAML contains a production path placeholder. The bootstrap
 helper renders the exact requested environment path before first applying the
 sync manifest, waits for the required Flux API resources to be established, and
-checks that the installed platform path matches before reconciliation. An
-existing different path or legacy `flux-system` Kustomization is a stop
-condition, not a migration procedure. Do not create a second platform owner.
+checks that the installed platform path and source identity match before
+reconciliation. The source reference must identify the reviewed GitRepository
+in the same namespace. Its URL, branch and credential reference name must
+match the checked-in sync template, not an unrelated repository using the
+same environment path. The helper checks only reference metadata, not Secret
+contents. The checked-in template uses a strict plain YAML shape; unsupported
+or ambiguous mappings must be reviewed separately. An existing different path, source identity, missing referenced
+source, or legacy `flux-system` Kustomization is a stop condition, not a
+migration procedure. Do not create a second platform owner.
 
 ### High-level command
 
@@ -180,9 +186,10 @@ stops before any cluster operation instead of implicitly selecting dev.
 The bootstrap recipe invokes `scripts/flux-bootstrap.sh` with that environment.
 The direct helper also requires an explicit argument or `CLUSTER_ENV`.
 For compatibility, `platform-apply` retains its dev default, but use an explicit
-environment for operational commands. It refuses to reconcile if its requested
-environment differs from the actual platform path or a legacy Kustomization
-is present. Neither operation grants
+environment for operational commands. It requires the actual platform path
+and exact reviewed source identity, and refuses legacy ownership. This
+reconcile checks named objects in `flux-system` without cluster-scoped CRD reads. Neither
+operation grants
 approval for a cluster migration, recovery, or production deployment.
 
 For separately authorized secret rewrapping after editing with `sops`:
@@ -200,17 +207,18 @@ Never print key or Secret contents.
 Prefer the tested helper rather than manually duplicating its environment
 checks:
 
-1. Verify the selected environment and existing platform path (if installed).
-   Stop for separate migration review if the legacy `flux-system`
-   Kustomization exists.
+1. Verify the selected environment and existing platform/source identity (if
+   installed), including the referenced GitRepository URL, branch and
+   credential reference name. Stop for separate migration review on a mismatch
+   or if the legacy `flux-system` Kustomization exists.
 2. Install Flux controllers using the exported install manifest. Wait for the
    GitRepository and Kustomization CRDs to become established.
 3. Apply the exact environment-rendered sync manifest, never the raw template.
    `flux/gotk-components.yaml` is a Kustomize build descriptor, not an API
    manifest to apply directly with `kubectl apply -f`.
-4. Verify the actual platform path before reconciling the source and
-   platform. Retain existing secret prerequisites and stop on mismatch or a
-   failed required readback.
+4. Verify the actual platform path and source identity before reconciling the
+   source and platform. Retain existing secret prerequisites and stop on
+   mismatch or a failed required readback.
 
 Do not run concurrent bootstrap/reconciliation operations. A failed command
 does not authorize an automatic retry or recovery operation.

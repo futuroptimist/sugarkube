@@ -3641,17 +3641,10 @@ platform-apply env='dev':
             exit 1
             ;;
     esac
-    legacy="$(kubectl -n flux-system get kustomization flux-system --ignore-not-found -o name)"
-    if [ -n "${legacy}" ]; then
-        printf 'ERROR: Legacy Flux Kustomization exists; refusing reconciliation pending migration review.\n' >&2
-        exit 1
-    fi
-    expected_path="./clusters/${env_name}"
-    current_path="$(kubectl -n flux-system get kustomization platform -o 'jsonpath={.spec.path}')"
-    if [ "${current_path}" != "${expected_path}" ]; then
-        printf 'ERROR: Flux platform path differs from requested environment; refusing reconciliation.\n' >&2
-        exit 1
-    fi
+    # shellcheck source=scripts/lib/flux_platform_identity.sh
+    source "{{ scripts_dir }}/lib/flux_platform_identity.sh"
+    flux_platform_load_template "{{ justfile_directory() }}/flux/gotk-sync.yaml"
+    flux_platform_check_identity "./clusters/${env_name}" 1 1 0
     flux reconcile kustomization platform \
     --namespace flux-system \
     --with-source

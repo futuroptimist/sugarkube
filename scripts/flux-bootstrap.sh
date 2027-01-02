@@ -33,6 +33,10 @@ if [ ! -d "${REPO_ROOT}/clusters/${CLUSTER_ENV}" ]; then
   exit 1
 fi
 
+# shellcheck source=scripts/lib/flux_platform_identity.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/flux_platform_identity.sh"
+flux_platform_load_template "${REPO_ROOT}/flux/gotk-sync.yaml"
+
 # The checked-in sync template has a production placeholder. Render exactly
 # one known path before any API operation; never apply it then patch the path.
 if ! SYNC_MANIFEST="$(awk -v path="$EXPECTED_PATH" '
@@ -71,49 +75,9 @@ if [ ! -f "$KUBECONFIG_PATH" ]; then
   exit 1
 fi
 
-# A previously established platform may be reconciled only in its existing
-# environment. A missing CRD is expected on a new installation, not an API
-# error. Check before creating the namespace or updating controllers.
-PLATFORM_CRD="kustomizations.kustomize.toolkit.fluxcd.io"
-# An older installation may reconcile through a legacy flux-system Kustomization.
-# Never introduce a second platform owner implicitly; migration is separate.
-check_no_legacy_kustomization() {
-  local legacy
-  legacy="$(kubectl -n flux-system get kustomization flux-system \
-    --ignore-not-found -o name)" || return 1
-  if [ -n "$legacy" ]; then
-    echo "Legacy Flux Kustomization exists; stop for a separate migration review." >&2
-    return 1
-  fi
-}
-
-# Include the name so an existing object with a missing path is not mistaken
-# for an absent object (only --ignore-not-found may yield empty output).
-check_existing_platform_path() {
-  local current
-  check_no_legacy_kustomization || return 1
-  current="$(kubectl -n flux-system get kustomization platform \
-    --ignore-not-found -o 'jsonpath={.metadata.name}{"\t"}{.spec.path}')" || return 1
-  if [ -n "$current" ] && [ "$current" != "platform"$'\t'"$EXPECTED_PATH" ]; then
-    echo "Existing Flux platform path differs from the selected environment; stop and reconcile identity." >&2
-    return 1
-  fi
-}
-
-require_platform_path() {
-  local current
-  check_no_legacy_kustomization || return 1
-  current="$(kubectl -n flux-system get kustomization platform -o 'jsonpath={.spec.path}')" || return 1
-  if [ "$current" != "$EXPECTED_PATH" ]; then
-    echo "Flux platform path readback did not match the selected environment; refusing reconciliation." >&2
-    return 1
-  fi
-}
-
-crd="$(kubectl get crd "$PLATFORM_CRD" --ignore-not-found -o name)"
-if [ -n "$crd" ]; then
-  check_existing_platform_path
-fi
+# Existing ownership must match even when only one Flux CRD is installed.
+# A fresh installation may have neither CRD nor object; API errors still stop.
+flux_platform_check_identity "$EXPECTED_PATH" 0 0
 
 echo ":: Ensuring flux-system namespace exists"
 kubectl get namespace flux-system >/dev/null 2>&1 || kubectl create namespace flux-system
@@ -124,16 +88,16 @@ kubectl apply -f "${REPO_ROOT}/flux/tmp-install.yaml"
 rm -f "${REPO_ROOT}/flux/tmp-install.yaml"
 
 echo ":: Waiting for the Flux API resources"
-for crd in gitrepositories.source.toolkit.fluxcd.io "$PLATFORM_CRD"; do
+for crd in gitrepositories.source.toolkit.fluxcd.io kustomizations.kustomize.toolkit.fluxcd.io; do
   kubectl wait --for=condition=Established "crd/$crd" --timeout=60s
 done
 
-# Catch a selected-path change before submitting the desired state.
-check_existing_platform_path
+# Recheck ownership and both CRDs before submitting the desired state.
+flux_platform_check_identity "$EXPECTED_PATH" 1 0
 
 echo ":: Applying repository and selected-environment kustomization"
 printf '%s\n' "$SYNC_MANIFEST" | kubectl apply -f - --server-side --force-conflicts
-require_platform_path
+flux_platform_check_identity "$EXPECTED_PATH" 1 1
 
 if kubectl get secret -n flux-system sops-age >/dev/null 2>&1; then
   echo ":: sops-age secret already present"
@@ -150,11 +114,11 @@ kubectl label namespace flux-system toolkit.fluxcd.io/tenant=platform --overwrit
 
 echo ":: Verifying decryption configuration"
 flux get sources git flux-system || true
-require_platform_path
+flux_platform_check_identity "$EXPECTED_PATH" 1 1
 flux reconcile source git flux-system --namespace flux-system
 
 # Revalidate immediately before reconciling the platform.
-require_platform_path
+flux_platform_check_identity "$EXPECTED_PATH" 1 1
 flux reconcile kustomization platform --namespace flux-system --with-source
 
 echo "Bootstrap complete for environment '${CLUSTER_ENV}'."
