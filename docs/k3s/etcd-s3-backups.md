@@ -6,10 +6,14 @@ bucket for durable off-cluster backups.
 
 ## Server configuration example
 
-Place the following configuration on each server under `/etc/rancher/k3s/config.yaml`. It disables
-the bundled `servicelb` (kube-vip already provides a load balancer), enables twice-daily etcd
-snapshots, retains 28 local snapshots per server (about 14 days at two snapshots per day),
-and pushes copies to an S3 bucket. This is a configuration example, not measured backup coverage.
+Merge only the following snapshot-related settings into each server's existing
+`/etc/rancher/k3s/config.yaml`; preserve all other settings, including any existing disable list.
+The control-plane kube-vip endpoint does not replace ServiceLB. Keep ServiceLB enabled unless
+a separately qualified Service LoadBalancer replacement is installed and approved, per the
+[canonical runbook](../runbook.md#1-bootstrap-the-first-server).
+These settings enable twice-daily etcd snapshots, retain 28 local snapshots per server
+(about 14 days at two snapshots per day), and push copies to an S3 bucket. This is a configuration
+example, not measured backup coverage.
 Provide credentials through a separately reviewed protected configuration; do not publish values.
 Verify remote retention and bucket lifecycle independently for the exact installed version;
 local retention does not establish the remote recovery window. See the
@@ -17,8 +21,6 @@ local retention does not establish the remote recovery window. See the
 
 ```yaml
 # /etc/rancher/k3s/config.yaml
-disable:
-  - servicelb    # kube-vip provides L4
 # etcd snapshots every 12h, keep 28, and push to S3
 etcd-snapshot-schedule-cron: "0 */12 * * *"
 etcd-snapshot-retention: 28
